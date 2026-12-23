@@ -1,0 +1,6 @@
+{
+  "name": "LivingOps",
+  "description": "Offline-first multi-property management for Pulosari Living, Studio Living, and Kos Ijen with Firestore sync, 58mm thermal printing, WhatsApp PDF receipts, and RBAC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,523 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPropertyId(propId) {
+      return propId in ['pulosari', 'studio', 'ijen'];
+    }
+
+    function isValidRoomStatus(status) {
+      return status in [
+        'SIAP_HUNI',
+        'TERISI_HARIAN',
+        'TERISI_TRANSIT',
+        'KOTOR',
+        'KOSONG',
+        'LUNAS',
+        'JATUH_TEMPO_H3',
+        'MENUNGGAK'
+      ];
+    }
+
+    function isValidMemberList(members, ownerUid) {
+      return members is list &&
+             members.size() >= 1 &&
+             members.size() <= 10 &&
+             ownerUid in members;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+             request.auth.uid in get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.memberUids;
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+             get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isInviteJoinAction(workspaceId) {
+      return ('lastJoinCode' in incoming()) &&
+             isValidId(incoming().lastJoinCode) &&
+             exists(/databases/$(database)/documents/workspace_invites/$(incoming().lastJoinCode)) &&
+             get(/databases/$(database)/documents/workspace_invites/$(incoming().lastJoinCode)).data.active == true &&
+             get(/databases/$(database)/documents/workspace_invites/$(incoming().lastJoinCode)).data.workspaceId == workspaceId &&
+             request.auth.uid in incoming().memberUids &&
+             incoming().memberUids.hasAll(existing().memberUids) &&
+             incoming().memberUids.size() <= existing().memberUids.size() + 1;
+    }
+
+    function isValidWorkspace(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 160)) &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             data.ownerPin is string && data.ownerPin.size() >= 4 && data.ownerPin.size() <= 6 &&
+             data.inviteCode is string && data.inviteCode.size() >= 4 && data.inviteCode.size() <= 24 &&
+             (!('lastJoinCode' in data) || (data.lastJoinCode is string && data.lastJoinCode.size() <= 24)) &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidWorkspaceInvite(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.inviteCode is string && isValidId(data.inviteCode) &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoom(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             isValidPropertyId(data.propertyId) &&
+             data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 16 &&
+             data.roomType is string && data.roomType.size() >= 1 && data.roomType.size() <= 40 &&
+             data.floorLabel is string && data.floorLabel.size() >= 1 && data.floorLabel.size() <= 40 &&
+             data.nightlyOrMonthlyRate is int && data.nightlyOrMonthlyRate >= 0 && data.nightlyOrMonthlyRate <= 100000000 &&
+             data.transitOrWeeklyRate is int && data.transitOrWeeklyRate >= 0 && data.transitOrWeeklyRate <= 100000000 &&
+             isValidRoomStatus(data.status) &&
+             (!('currentGuestName' in data) || (data.currentGuestName is string && data.currentGuestName.size() <= 100)) &&
+             (!('currentGuestPhone' in data) || (data.currentGuestPhone is string && data.currentGuestPhone.size() <= 30)) &&
+             (!('currentPackageType' in data) || (data.currentPackageType is string && data.currentPackageType.size() <= 30)) &&
+             (!('checkInAtMillis' in data) || (data.checkInAtMillis is int && data.checkInAtMillis >= 0)) &&
+             (!('dueAtMillis' in data) || (data.dueAtMillis is int && data.dueAtMillis >= 0)) &&
+             (!('emergencyContactName' in data) || (data.emergencyContactName is string && data.emergencyContactName.size() <= 100)) &&
+             (!('emergencyContactPhone' in data) || (data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 30)) &&
+             (!('depositAmount' in data) || (data.depositAmount is int && data.depositAmount >= 0 && data.depositAmount <= 100000000)) &&
+             (!('activeTransactionId' in data) || (data.activeTransactionId is string && data.activeTransactionId.size() <= 128)) &&
+             (!('ktpPhotoId' in data) || (data.ktpPhotoId is string && data.ktpPhotoId.size() <= 128)) &&
+             (!('ktpSyncStatus' in data) || (data.ktpSyncStatus is string && data.ktpSyncStatus.size() <= 32)) &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStaff(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.pinCode is string && data.pinCode.size() >= 4 && data.pinCode.size() <= 6 &&
+             isValidPropertyId(data.assignedPropertyId) &&
+             data.shiftName is string && data.shiftName.size() >= 1 && data.shiftName.size() <= 40 &&
+             data.active is bool &&
+             (!('resignedAtMillis' in data) || (data.resignedAtMillis is int && data.resignedAtMillis >= 0)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTransaction(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 40 &&
+             isValidPropertyId(data.propertyId) &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 16 &&
+             data.roomType is string && data.roomType.size() >= 1 && data.roomType.size() <= 40 &&
+             data.txType in ['CHECK_IN', 'EXTEND', 'KOS_PAYMENT', 'CHECK_OUT', 'BOOKING_DP'] &&
+             data.packageType in ['HARIAN', 'TRANSIT_6H', 'BULANAN', 'MINGGUAN'] &&
+             data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100 &&
+             data.guestPhone is string && data.guestPhone.size() <= 30 &&
+             (!('emergencyContactName' in data) || (data.emergencyContactName is string && data.emergencyContactName.size() <= 100)) &&
+             (!('emergencyContactPhone' in data) || (data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 30)) &&
+             data.depositAmount is int && data.depositAmount >= 0 && data.depositAmount <= 100000000 &&
+             data.baseAmount is int && data.baseAmount >= 0 && data.baseAmount <= 100000000 &&
+             data.discountAmount is int && data.discountAmount >= 0 && data.discountAmount <= 100000000 &&
+             (!('discountAuthorizedBy' in data) || (data.discountAuthorizedBy is string && data.discountAuthorizedBy.size() <= 80)) &&
+             data.pb1TaxAmount is int && data.pb1TaxAmount >= 0 && data.pb1TaxAmount <= 50000000 &&
+             data.qrisMdrAmount is int && data.qrisMdrAmount >= 0 && data.qrisMdrAmount <= 10000000 &&
+             data.totalPaid is int && data.totalPaid >= 0 && data.totalPaid <= 200000000 &&
+             data.paymentMethod in ['TUNAI', 'QRIS', 'TRANSFER'] &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80 &&
+             data.voided is bool &&
+             (!('voidReason' in data) || (data.voidReason is string && data.voidReason.size() <= 200)) &&
+             (!('voidAuthorizedBy' in data) || (data.voidAuthorizedBy is string && data.voidAuthorizedBy.size() <= 80)) &&
+             (!('ktpPhotoId' in data) || (data.ktpPhotoId is string && data.ktpPhotoId.size() <= 128)) &&
+             (!('ktpSyncStatus' in data) || (data.ktpSyncStatus is string && data.ktpSyncStatus.size() <= 32)) &&
+             data.checkInAtMillis is int && data.checkInAtMillis >= 0 &&
+             data.dueAtMillis is int && data.dueAtMillis >= 0 &&
+             data.clientCreatedAtMillis is int && data.clientCreatedAtMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPettyCash(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             isValidPropertyId(data.propertyId) &&
+             data.entryType in ['PETTY_CASH_OUT', 'SETORAN_KAS_KOS'] &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 200 &&
+             data.amount is int && data.amount >= 0 && data.amount <= 200000000 &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80 &&
+             data.clientCreatedAtMillis is int && data.clientCreatedAtMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.propertyId is string && data.propertyId.size() >= 1 && data.propertyId.size() <= 30 &&
+             data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 40 &&
+             data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
+             data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 20 &&
+             data.targetRef is string && data.targetRef.size() >= 1 && data.targetRef.size() <= 128 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 300 &&
+             data.offlineQueued is bool &&
+             data.clientTimestampMillis is int && data.clientTimestampMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidShiftHandover(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             isValidPropertyId(data.propertyId) &&
+             data.outgoingStaffId is string && data.outgoingStaffId.size() >= 1 && data.outgoingStaffId.size() <= 128 &&
+             data.outgoingStaffName is string && data.outgoingStaffName.size() >= 1 && data.outgoingStaffName.size() <= 80 &&
+             data.incomingStaffId is string && data.incomingStaffId.size() >= 1 && data.incomingStaffId.size() <= 128 &&
+             data.incomingStaffName is string && data.incomingStaffName.size() >= 1 && data.incomingStaffName.size() <= 80 &&
+             data.expectedCash is int &&
+             data.actualCash is int && data.actualCash >= 0 &&
+             data.discrepancy is int &&
+             data.notes is string && data.notes.size() <= 300 &&
+             data.clientCreatedAtMillis is int && data.clientCreatedAtMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidReservation(data) {
+      return data.workspaceId is string && isValidId(data.workspaceId) &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerUid) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.reservationCode is string && data.reservationCode.size() >= 1 && data.reservationCode.size() <= 40 &&
+             isValidPropertyId(data.propertyId) &&
+             data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
+             data.roomNumber is string && data.roomNumber.size() >= 1 && data.roomNumber.size() <= 16 &&
+             data.roomType is string && data.roomType.size() >= 1 && data.roomType.size() <= 40 &&
+             data.packageType in ['HARIAN', 'TRANSIT_6H', 'BULANAN', 'MINGGUAN'] &&
+             data.durationCount is int && data.durationCount >= 1 && data.durationCount <= 60 &&
+             data.bookingChannel in ['TELEPON', 'WHATSAPP', 'WALK_IN', 'LAINNYA'] &&
+             data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 100 &&
+             data.guestPhone is string && data.guestPhone.size() <= 30 &&
+             data.checkInDateMillis is int && data.checkInDateMillis > 0 &&
+             data.checkOutDateMillis is int && data.checkOutDateMillis > data.checkInDateMillis &&
+             data.estimatedTotal is int && data.estimatedTotal >= 0 && data.estimatedTotal <= 200000000 &&
+             data.downPaymentAmount is int && data.downPaymentAmount >= 0 && data.downPaymentAmount <= 200000000 &&
+             data.downPaymentMethod in ['TUNAI', 'QRIS', 'TRANSFER'] &&
+             data.status in ['TERJADWAL', 'CHECKED_IN', 'DIBATALKAN', 'NO_SHOW'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+             (!('dpTransactionId' in data) || (data.dpTransactionId is string && data.dpTransactionId.size() <= 128)) &&
+             (!('checkInTransactionId' in data) || (data.checkInTransactionId is string && data.checkInTransactionId.size() <= 128)) &&
+             data.staffId is string && data.staffId.size() >= 1 && data.staffId.size() <= 128 &&
+             data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80 &&
+             data.clientCreatedAtMillis is int && data.clientCreatedAtMillis >= 0 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerUid', 'ownerName', 'ownerPin', 'inviteCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerUid', 'ownerEmail', 'ownerName', 'ownerPin', 'inviteCode', 'lastJoinCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       isValidWorkspace(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(workspaceId) &&
+                       isValidWorkspace(incoming()) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         (existing().ownerUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'ownerPin', 'inviteCode', 'memberUids', 'updatedAt'])) ||
+                         (isInviteJoinAction(workspaceId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'lastJoinCode', 'updatedAt']))
+                       );
+
+      allow delete: if false;
+
+      match /rooms/{roomId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(roomId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(roomId) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         isWorkspaceOwner(workspaceId) &&
+                         isValidRoom(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(roomId) &&
+                         isValidRoom(incoming()) &&
+                         request.auth.uid in existing().memberUids &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().propertyId == existing().propertyId &&
+                         incoming().roomNumber == existing().roomNumber &&
+                         incoming().createdAt == existing().createdAt && (
+                           (existing().ownerUid == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'nightlyOrMonthlyRate', 'transitOrWeeklyRate', 'status',
+                              'currentGuestName', 'currentGuestPhone', 'currentPackageType',
+                              'checkInAtMillis', 'dueAtMillis', 'emergencyContactName',
+                              'emergencyContactPhone', 'depositAmount', 'activeTransactionId',
+                              'ktpPhotoId', 'ktpSyncStatus', 'notes', 'memberUids', 'updatedAt'
+                            ])) ||
+                           (incoming().diff(existing()).affectedKeys().hasOnly([
+                              'status', 'currentGuestName', 'currentGuestPhone', 'currentPackageType',
+                              'checkInAtMillis', 'dueAtMillis', 'emergencyContactName',
+                              'emergencyContactPhone', 'depositAmount', 'activeTransactionId',
+                              'ktpPhotoId', 'ktpSyncStatus', 'notes', 'updatedAt'
+                            ]))
+                         );
+
+        allow delete: if false;
+      }
+
+      match /staff/{staffId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(staffId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(staffId) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         isWorkspaceOwner(workspaceId) &&
+                         isValidStaff(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(staffId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         isValidStaff(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'pinCode', 'assignedPropertyId', 'shiftName',
+                           'active', 'resignedAtMillis', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if false;
+      }
+
+      match /transactions/{txId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(txId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(txId) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         isWorkspaceMember(workspaceId) &&
+                         incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+                         isValidTransaction(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(txId) &&
+                         request.auth.uid in existing().memberUids &&
+                         isValidTransaction(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           (existing().ownerUid == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'voided', 'voidReason', 'voidAuthorizedBy', 'ktpSyncStatus', 'memberUids', 'updatedAt'
+                            ])) ||
+                           (!existing().voided &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'voided', 'voidReason', 'voidAuthorizedBy', 'ktpSyncStatus', 'updatedAt'
+                            ]))
+                         );
+
+        allow delete: if false;
+      }
+
+      match /petty_cash/{entryId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(entryId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(entryId) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         isWorkspaceMember(workspaceId) &&
+                         incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+                         isValidPettyCash(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(entryId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         isValidPettyCash(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /audit_logs/{logId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(logId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(logId) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         isWorkspaceMember(workspaceId) &&
+                         incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+                         isValidAuditLog(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(logId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         isValidAuditLog(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+
+        allow delete: if false;
+      }
+
+      match /shift_handovers/{handoverId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(handoverId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(handoverId) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         isWorkspaceMember(workspaceId) &&
+                         incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+                         isValidShiftHandover(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(handoverId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         isValidShiftHandover(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+
+        allow delete: if false;
+      }
+
+      match /reservations/{reservationId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(reservationId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(reservationId) &&
+                         incoming().workspaceId == workspaceId &&
+                         incoming().createdByUid == request.auth.uid &&
+                         request.auth.uid in incoming().memberUids &&
+                         isWorkspaceMember(workspaceId) &&
+                         incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerUid &&
+                         isValidReservation(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(reservationId) &&
+                         request.auth.uid in existing().memberUids &&
+                         isValidReservation(incoming()) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt && (
+                           (existing().ownerUid == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly([
+                              'status', 'notes', 'checkInTransactionId', 'memberUids', 'updatedAt'
+                            ])) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                              'status', 'notes', 'checkInTransactionId', 'updatedAt'
+                            ])
+                         );
+
+        allow delete: if false;
+      }
+    }
+
+    match /workspace_invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().inviteCode == inviteCode &&
+                       isValidWorkspaceInvite(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(inviteCode) &&
+                       existing().ownerUid == request.auth.uid &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidWorkspaceInvite(incoming());
+
+      allow delete: if isSignedIn() && isValidId(inviteCode) && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

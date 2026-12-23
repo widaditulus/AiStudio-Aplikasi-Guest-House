@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">LivingOps</string>
+    <string name="app_tagline">Operasional Penginapan &amp; Kos Offline-First</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline_queue">Mode Offline • Antrean Lokal</string>
+    <string name="print_thermal_58mm">Cetak Struk 58mm</string>
+    <string name="send_pdf_whatsapp">Kirim Struk PDF ke WA Tamu</string>
+    <string name="reprint_resend_pdf">Cetak Ulang / Kirim Ulang PDF</string>
+    <string name="export_csv_report">Ekspor Laporan .CSV</string>
+</resources>
