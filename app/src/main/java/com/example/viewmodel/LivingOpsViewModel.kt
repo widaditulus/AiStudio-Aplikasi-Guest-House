@@ -177,14 +177,14 @@ class LivingOpsViewModel(
             initialValue = UiState.Loading
         )
 
-    val ktpQueue: StateFlow<List<KtpPhotoEntity>> = repository.observeKtpQueue()
+    val ktpQueue: StateFlow<List<KtpPhotoEntity>> = repository.observeKtpQueue(currentUserId)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = emptyList()
         )
 
-    val pendingKtpCount: StateFlow<Int> = repository.observePendingKtpCount()
+    val pendingKtpCount: StateFlow<Int> = repository.observePendingKtpCount(currentUserId)
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
