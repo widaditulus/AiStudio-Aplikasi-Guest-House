@@ -36,6 +36,14 @@ function sortObject(value: unknown): unknown {
 function pinHash(pin: string, salt: Buffer): Buffer {
   return scryptSync(pin, salt, 64);
 }
+// Kotlin kotlin.math.round uses ties-to-even; keep PB1/MDR rounding semantics identical.
+function roundToEven(value: number): number {
+  const lower = Math.floor(value);
+  const fraction = value - lower;
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(value)) * 2;
+  if (Math.abs(fraction - 0.5) <= tolerance) return lower % 2 === 0 ? lower : lower + 1;
+  return Math.round(value);
+}
 function requireAuth(request: { auth?: { uid: string } | null }): string {
   if (!request.auth?.uid) throw new HttpsError("unauthenticated", "Login Google diperlukan.");
   return request.auth.uid;
@@ -267,9 +275,9 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
       ? Math.min(int(reservation.downPaymentAmount ?? 0, "downPaymentAmount"), roomSubtotal) : 0;
     const payableRoomCharge = Math.max(roomSubtotal - dpAlreadyPaid, 0);
     const pb1Percent = propertyId === "ijen" ? 0 : 0.10;
-    const pb1TaxAmount = pb1Percent > 0 ? Math.round(payableRoomCharge * pb1Percent) : 0;
+    const pb1TaxAmount = pb1Percent > 0 ? roundToEven(payableRoomCharge * pb1Percent) : 0;
     const totalPaid = payableRoomCharge + depositAmount;
-    const qrisMdrAmount = paymentMethod === "QRIS" ? Math.round(totalPaid * 0.007) : 0;
+    const qrisMdrAmount = paymentMethod === "QRIS" ? roundToEven(totalPaid * 0.007) : 0;
     const durationMs = packageType === "HARIAN" ? durationCount * 86400000
       : packageType === "TRANSIT_6H" ? durationCount * 21600000
       : packageType === "BULANAN" ? durationCount * 2592000000 : durationCount * 604800000;
@@ -284,7 +292,8 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
       workspaceId, ownerUid: ws.ownerUid, memberUids: ws.memberUids ?? [uid],
       createdByUid: uid, propertyId, roomId, roomNumber: room.roomNumber ?? "",
       roomType: room.roomType ?? "", txType, packageType, guestName, guestPhone,
-      depositAmount, baseAmount, discountAmount: safeDiscount, pb1TaxAmount,
+      depositAmount, baseAmount, discountAmount: safeDiscount,
+      discountAuthorizedBy: typeof d.discountAuthorizedBy === "string" ? d.discountAuthorizedBy.slice(0, 80) : "", pb1TaxAmount,
       qrisMdrAmount, totalPaid, paymentMethod, staffId: uid, staffName: "",
       status: "POSTED", voided: false, checkInAtMillis: checkInMillis, dueAtMillis,
       clientCreatedAtMillis: now, createdAt: FieldValue.serverTimestamp(),
