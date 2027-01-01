@@ -7,7 +7,7 @@ Functions initialize Admin Firestore with the exact Android named database ID:
 
 Before enabling any callable for production, provision:
 `workspaces/{workspaceId}/members/{firebaseAuthUid}`
-with `{ uid, role: "STAFF"|"MANAGER", assignedPropertyId, active: true }`.
+with `{ uid, role: "STAFF"|"MANAGER", assignedPropertyId, staffId, active: true }`. `staffId` must be an explicitly reviewed mapping to the legacy staff profile ID; it cannot be inferred safely from the current shared `memberUids` fields.
 Owner authorization uses `workspaces/{workspaceId}.ownerUid`. Client-supplied role, actor name, and owner approval are never authorization inputs.
 
 ## Callable contracts
