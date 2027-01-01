@@ -280,7 +280,9 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
     // Query all scheduled reservations for this room inside the transaction.
     const reservationsQuery = wsRef.collection("reservations")
       .where("roomId", "==", roomId).where("status", "==", "TERJADWAL");
-    const reservations = await tx.get(reservationsQuery);\n    const activeTransactions = await tx.get(wsRef.collection("transactions")\n      .where("roomId", "==", roomId).where("status", "==", "POSTED"));
+    const reservations = await tx.get(reservationsQuery);
+    const activeTransactions = await tx.get(wsRef.collection("transactions")
+      .where("roomId", "==", roomId).where("status", "==", "POSTED"));
     if (txType !== "EXTEND") {
       const requestedEnd = now + durationMs;
       for (const doc of reservations.docs) {
