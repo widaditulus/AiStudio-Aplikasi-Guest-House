@@ -11,6 +11,7 @@ import com.example.data.remote.FirestoreProvider
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.storage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -84,7 +85,7 @@ class NetworkSyncMonitor(
         scope.launch {
             syncMutex.withLock {
                 if (!_isOnline.value) return@withLock
-                if (Firebase.auth.currentUser == null) return@withLock
+                val uploaderUid = Firebase.auth.currentUser?.uid ?: return@withLock
                 val pending = ktpPhotoDao.getPendingUploads()
                 if (pending.isEmpty()) return@withLock
 
@@ -117,17 +118,22 @@ class NetworkSyncMonitor(
                         )
 
                         try {
-                            val storagePath = "ktp_photos/${item.workspaceId}/${item.propertyId}/${item.id}.jpg"
+                            val storagePath = "ktp_photos/${uploaderUid}/${item.workspaceId}/${item.propertyId}/${item.id}.jpg"
                             val ref = storage.reference.child(storagePath)
-                            ref.putFile(Uri.fromFile(file)).await()
-                            val downloadUrl = ref.downloadUrl.await().toString()
+                            val metadata = StorageMetadata.Builder()
+                                .setContentType("image/jpeg")
+                                .build()
+                            ref.putFile(Uri.fromFile(file), metadata).await()
+                            // Do not mint a long-lived download-token URL for identity documents.
+                            // Consumers should use authenticated Storage SDK access or a trusted
+                            // short-lived backend grant when cross-user access is required.
                             val now = System.currentTimeMillis()
 
                             ktpPhotoDao.updateSyncState(
                                 id = item.id,
                                 status = "SYNCED",
                                 remotePath = storagePath,
-                                downloadUrl = downloadUrl,
+                                downloadUrl = null,
                                 errorMessage = null,
                                 syncedAtMillis = now
                             )
