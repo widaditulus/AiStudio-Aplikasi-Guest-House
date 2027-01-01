@@ -55,7 +55,7 @@ async function requireMember(workspaceId: string, uid: string, propertyId?: stri
   ]);
   if (!wsSnap.exists) throw new HttpsError("not-found", "Workspace tidak ditemukan.");
   const ws = wsSnap.data()!;
-  if (ws.ownerUid === uid) return { wsRef, ws, role: "OWNER", assignedPropertyId: null as string | null };
+  if (ws.ownerUid === uid) return { wsRef, ws, role: "OWNER", assignedPropertyId: null as string | null, staffId: null as string | null };
   const member = membershipData(memberSnap.data(), uid);
   if (member.role !== "STAFF" && member.role !== "MANAGER") {
     throw new HttpsError("permission-denied", "Role tidak diizinkan.");
@@ -98,7 +98,7 @@ export const verifyPin = onCall({ region: REGION, enforceAppCheck: true }, async
   const pin = str(request.data.pin, "pin", 6);
   if (!/^\d{4,6}$/.test(pin)) throw new HttpsError("invalid-argument", "PIN harus 4–6 digit.");
   const actorKey = str(request.data.actorKey, "actorKey", 128);
-  const { wsRef, ws, role, assignedPropertyId } = await requireMember(workspaceId, uid);
+  const { wsRef, ws, role, assignedPropertyId, staffId } = await requireMember(workspaceId, uid);
   if (role !== "OWNER" && actorKey !== uid) {
     throw new HttpsError("permission-denied", "actorKey harus sama dengan UID yang login.");
   }
