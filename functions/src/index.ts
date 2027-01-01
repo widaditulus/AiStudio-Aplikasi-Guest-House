@@ -206,6 +206,9 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
   const roomId = str(d.roomId, "roomId", 128);
   const propertyId = str(d.propertyId, "propertyId", 32);
   const idempotencyKey = str(d.idempotencyKey, "idempotencyKey", 128);
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(idempotencyKey)) {
+    throw new HttpsError("invalid-argument", "idempotencyKey harus 8–128 karakter aman.");
+  }
   const txType = str(d.txType, "txType", 32);
   const packageType = str(d.packageType, "packageType", 32);
   const guestName = str(d.guestName, "guestName", 100);
@@ -241,9 +244,6 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
     if (!["CHECK_IN", "KOS_PAYMENT", "EXTEND"].includes(txType)) throw new HttpsError("invalid-argument", "Jenis transaksi tidak didukung.");
     if (!["HARIAN", "TRANSIT_6H", "BULANAN", "MINGGUAN"].includes(packageType)) throw new HttpsError("invalid-argument", "Paket tidak dikenal.");
     const now = Date.now();
-    if (txType !== "EXTEND" && String(room.currentGuestName ?? "").trim()) {
-      throw new HttpsError("failed-precondition", "Kamar sedang ditempati.");
-    }
     let reservation: Data | null = reservationSnap?.exists ? reservationSnap.data()! : null;
     if (reservationRef && (!reservation || reservation.roomId !== roomId || reservation.status !== "TERJADWAL")) {
       throw new HttpsError("failed-precondition", "Reservasi tidak valid untuk check-in.");
@@ -264,6 +264,10 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
     const durationMs = packageType === "HARIAN" ? durationCount * 86400000
       : packageType === "TRANSIT_6H" ? durationCount * 21600000
       : packageType === "BULANAN" ? durationCount * 2592000000 : durationCount * 604800000;
+    const checkInMillis = txType === "EXTEND" && Number(room.checkInAtMillis ?? 0) > 0
+      ? Number(room.checkInAtMillis) : now;
+    const roomDepositAmount = txType === "EXTEND" && depositAmount === 0
+      ? Number(room.depositAmount ?? 0) : depositAmount;
     const dueAtMillis = (txType === "EXTEND" && Number(room.dueAtMillis ?? 0) > now
       ? Number(room.dueAtMillis) : now) + durationMs;
     const newStatus = propertyId === "ijen" ? "LUNAS" : packageType === "TRANSIT_6H" ? "TERISI_TRANSIT" : "TERISI_HARIAN";
@@ -273,7 +277,7 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
       roomType: room.roomType ?? "", txType, packageType, guestName, guestPhone,
       depositAmount, baseAmount, discountAmount: safeDiscount, pb1TaxAmount,
       qrisMdrAmount, totalPaid, paymentMethod, staffId: uid, staffName: "",
-      status: "POSTED", voided: false, checkInAtMillis: now, dueAtMillis,
+      status: "POSTED", voided: false, checkInAtMillis: checkInMillis, dueAtMillis,
       clientCreatedAtMillis: now, createdAt: FieldValue.serverTimestamp(),
       updatedAt: FieldValue.serverTimestamp()
     };
@@ -283,6 +287,10 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
     const reservations = await tx.get(reservationsQuery);
     const activeTransactions = await tx.get(wsRef.collection("transactions")
       .where("roomId", "==", roomId).where("status", "==", "POSTED"));
+    if (txType !== "EXTEND" && (String(room.currentGuestName ?? "").trim() ||
+        activeTransactions.docs.some((doc) => doc.data().voided !== true && doc.data().status !== "VOIDED"))) {
+      throw new HttpsError("failed-precondition", "Kamar sedang ditempati.");
+    }
     if (txType !== "EXTEND") {
       const requestedEnd = now + durationMs;
       for (const doc of reservations.docs) {
@@ -297,8 +305,8 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
     tx.create(txRef, txData);
     tx.update(roomRef, {
       status: newStatus, currentGuestName: guestName, currentGuestPhone: guestPhone,
-      currentPackageType: packageType, checkInAtMillis: now, dueAtMillis,
-      depositAmount, activeTransactionId: txRef.id, updatedAt: FieldValue.serverTimestamp()
+      currentPackageType: packageType, checkInAtMillis: checkInMillis, dueAtMillis,
+      depositAmount: roomDepositAmount, activeTransactionId: txRef.id, updatedAt: FieldValue.serverTimestamp()
     });
     if (reservationRef && reservation) tx.update(reservationRef, {
       status: "CHECKED_IN", checkInTransactionId: txRef.id, updatedAt: FieldValue.serverTimestamp()
