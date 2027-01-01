@@ -93,6 +93,10 @@ async function main() {
   }
   const ownerUser = await getAuth(app).getUser(manifest.expectedOwnerUid);
   if (ownerUser.disabled) fail("Firebase Auth Owner sedang disabled.");
+  if (typeof workspace.ownerEmail === "string" && ownerUser.email &&
+      workspace.ownerEmail.toLowerCase() !== ownerUser.email.toLowerCase()) {
+    fail("Email Firebase Auth Owner tidak cocok dengan workspace.ownerEmail.");
+  }
   const workspaceMemberUids = Array.isArray(workspace.memberUids) ? workspace.memberUids : [];
   const validated: ValidatedMember[] = [];
   const mismatches: string[] = [];
