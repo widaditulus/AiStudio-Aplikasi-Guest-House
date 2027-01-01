@@ -86,7 +86,7 @@ class NetworkSyncMonitor(
             syncMutex.withLock {
                 if (!_isOnline.value) return@withLock
                 val uploaderUid = Firebase.auth.currentUser?.uid ?: return@withLock
-                val pending = ktpPhotoDao.getPendingUploads()
+                val pending = ktpPhotoDao.getPendingUploads(uploaderUid)
                 if (pending.isEmpty()) return@withLock
 
                 _isSyncingKtp.value = true
@@ -98,8 +98,7 @@ class NetworkSyncMonitor(
                         val file = File(item.localFilePath)
                         if (!file.exists()) {
                             ktpPhotoDao.updateSyncState(
-                                id = item.id,
-                                status = "ERROR",
+                                id = item.id,\n                                ownerUid = uploaderUid,\n                                status = "ERROR",
                                 remotePath = null,
                                 downloadUrl = null,
                                 errorMessage = "File lokal tidak ditemukan",
@@ -109,8 +108,7 @@ class NetworkSyncMonitor(
                         }
 
                         ktpPhotoDao.updateSyncState(
-                            id = item.id,
-                            status = "SYNCING",
+                            id = item.id,\n                            ownerUid = uploaderUid,\n                            status = "SYNCING",
                             remotePath = null,
                             downloadUrl = null,
                             errorMessage = null,
@@ -118,7 +116,7 @@ class NetworkSyncMonitor(
                         )
 
                         try {
-                            val storagePath = "ktp_photos/${uploaderUid}/${item.workspaceId}/${item.propertyId}/${item.id}.jpg"
+                            val storagePath = "ktp_photos/${item.ownerUid}/${item.workspaceId}/${item.propertyId}/${item.id}.jpg"
                             val ref = storage.reference.child(storagePath)
                             val metadata = StorageMetadata.Builder()
                                 .setContentType("image/jpeg")
@@ -130,8 +128,7 @@ class NetworkSyncMonitor(
                             val now = System.currentTimeMillis()
 
                             ktpPhotoDao.updateSyncState(
-                                id = item.id,
-                                status = "SYNCED",
+                                id = item.id,\n                                ownerUid = uploaderUid,\n                                status = "SYNCED",
                                 remotePath = storagePath,
                                 downloadUrl = null,
                                 errorMessage = null,
@@ -162,8 +159,7 @@ class NetworkSyncMonitor(
                         } catch (e: Exception) {
                             Log.w(TAG, "KTP upload deferred (${item.id}): ${e.message}")
                             ktpPhotoDao.updateSyncState(
-                                id = item.id,
-                                status = "ERROR",
+                                id = item.id,\n                                ownerUid = uploaderUid,\n                                status = "ERROR",
                                 remotePath = null,
                                 downloadUrl = null,
                                 errorMessage = e.localizedMessage ?: "Gagal unggah ke Storage",
