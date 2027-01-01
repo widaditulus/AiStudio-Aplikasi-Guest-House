@@ -45,7 +45,10 @@ function membershipData(data: Data | undefined, uid: string) {
     throw new HttpsError("permission-denied", "Keanggotaan workspace tidak valid atau nonaktif.");
   }
   const role = str(data.role, "member.role", 20).toUpperCase();
-  const assignedPropertyId = typeof data.assignedPropertyId === "string" ? data.assignedPropertyId : null;\n  if (!assignedPropertyId || !["pulosari", "studio", "ijen"].includes(assignedPropertyId)) {\n    throw new HttpsError("permission-denied", "assignedPropertyId member belum valid.");\n  }
+  const assignedPropertyId = typeof data.assignedPropertyId === "string" ? data.assignedPropertyId : null;
+  if (!assignedPropertyId || !["pulosari", "studio", "ijen"].includes(assignedPropertyId)) {
+    throw new HttpsError("permission-denied", "assignedPropertyId member belum valid.");
+  }
   return { role, assignedPropertyId, staffId: typeof data.staffId === "string" ? data.staffId : null };
 }
 async function requireMember(workspaceId: string, uid: string, propertyId?: string) {
