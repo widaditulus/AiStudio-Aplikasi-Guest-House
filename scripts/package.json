@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "backfill:members": "tsx backfill-members.ts"
+    "backfill:members": "tsx backfill-members.ts",
+    "test": "node --import tsx --test manifest-validator.test.ts"
   },
   "dependencies": {
     "firebase-admin": "^13.2.0"

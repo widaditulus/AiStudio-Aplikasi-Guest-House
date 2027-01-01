@@ -1,6 +1,8 @@
 {
   "projectId": "REPLACE_WITH_FIREBASE_PROJECT_ID",
   "workspaceId": "REPLACE_WITH_WORKSPACE_DOCUMENT_ID",
-  "expectedOwnerUid": "REPLACE_WITH_VERIFIED_OWNER_FIREBASE_UID",
+  "owner": {
+    "uid": "REPLACE_WITH_VERIFIED_OWNER_FIREBASE_UID"
+  },
   "members": []
 }

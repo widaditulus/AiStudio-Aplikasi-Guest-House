@@ -4,6 +4,8 @@ import com.example.BuildConfig
 
 import com.example.data.local.KtpPhotoDao
 import com.example.data.local.KtpPhotoEntity
+import com.example.data.local.TransactionOutboxDao
+import com.example.data.local.TransactionOutboxEntity
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.BookingChannel
 import com.example.data.model.PackageType
@@ -51,7 +53,8 @@ class LivingOpsRepository(
     private val db: FirebaseFirestore,
     private val ktpPhotoDao: KtpPhotoDao,
     private val networkSyncMonitor: NetworkSyncMonitor,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val transactionOutboxDao: TransactionOutboxDao? = null
 ) {
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("Pengguna harus masuk dengan Google terlebih dahulu.")
@@ -819,6 +822,34 @@ class LivingOpsRepository(
         FirebaseFunctions.getInstance("asia-southeast1")
     }
 
+    private fun canonicalPayload(value: Any?): String = when (value) {
+        null -> "null"
+        is Map<*, *> -> value.entries.sortedBy { it.key.toString() }
+            .joinToString(prefix = "{", postfix = "}") { "${it.key}:${canonicalPayload(it.value)}" }
+        is Iterable<*> -> value.joinToString(prefix = "[", postfix = "]") { canonicalPayload(it) }
+        else -> value.toString()
+    }
+
+    private fun payloadSha256(payload: Map<String, Any>): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(canonicalPayload(payload).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private suspend fun persistCallableIntent(operation: String, workspaceId: String, key: String, payload: Map<String, Any>) {
+        val dao = transactionOutboxDao
+            ?: throw IllegalStateException("Transaction outbox Room belum di-inject; callable ditolak fail-closed.")
+        require(key.isNotBlank()) { "idempotencyKey wajib diisi." }
+        val hash = payloadSha256(payload)
+        dao.insertIfAbsent(TransactionOutboxEntity(workspaceId, operation, key, hash, "PENDING", System.currentTimeMillis()))
+        val saved = dao.get(workspaceId, operation, key)
+            ?: throw IllegalStateException("Intent transaksi gagal dipersistenkan.")
+        require(saved.payloadHash == hash) { "Idempotency key sudah terikat ke payload berbeda; transaksi diblokir." }
+    }
+
+    private suspend fun markCallableIntentSucceeded(operation: String, workspaceId: String, key: String) {
+        transactionOutboxDao?.markSucceeded(workspaceId, operation, key, System.currentTimeMillis())
+    }
+
     private suspend fun invokeCallable(name: String, payload: Map<String, Any>): Result<Map<String, Any?>> {
         return try {
             if (!BuildConfig.CALLABLE_P0_ENABLED) {
@@ -841,17 +872,24 @@ class LivingOpsRepository(
 
     suspend fun voidTransactionCallable(
         workspaceId: String, transactionId: String, reason: String, idempotencyKey: String
-    ): Result<Map<String, Any?>> = invokeCallable("voidTransaction", mapOf(
-        "workspaceId" to workspaceId, "transactionId" to transactionId,
-        "reason" to reason, "idempotencyKey" to idempotencyKey
-    ))
+    ): Result<Map<String, Any?>> {
+        val payload = mapOf("workspaceId" to workspaceId, "transactionId" to transactionId,
+            "reason" to reason, "idempotencyKey" to idempotencyKey)
+        persistCallableIntent("voidTransaction", workspaceId, idempotencyKey, payload)
+        val result = invokeCallable("voidTransaction", payload)
+        if (result.isSuccess) markCallableIntentSucceeded("voidTransaction", workspaceId, idempotencyKey)
+        return result
+    }
 
-    // Caller must persist idempotencyKey before first attempt and reuse it after cold restart.
     suspend fun recordRoomTransactionCallable(payload: Map<String, Any>): Result<Map<String, Any?>> {
-        require(payload["idempotencyKey"] is String) {
-            "idempotencyKey wajib tersedia dan harus persisten sebelum transaksi dikirim."
-        }
-        return invokeCallable("recordRoomTransaction", payload)
+        val workspaceId = payload["workspaceId"] as? String
+            ?: throw IllegalArgumentException("workspaceId wajib tersedia.")
+        val key = payload["idempotencyKey"] as? String
+            ?: throw IllegalArgumentException("idempotencyKey wajib tersedia.")
+        persistCallableIntent("recordRoomTransaction", workspaceId, key, payload)
+        val result = invokeCallable("recordRoomTransaction", payload)
+        if (result.isSuccess) markCallableIntentSucceeded("recordRoomTransaction", workspaceId, key)
+        return result
     }
     suspend fun voidTransaction(
         workspace: Workspace,
