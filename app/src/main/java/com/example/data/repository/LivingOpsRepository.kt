@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import com.example.BuildConfig
+
 import com.example.data.local.KtpPhotoDao
 import com.example.data.local.KtpPhotoEntity
 import com.example.data.model.AuditLogEntry
@@ -31,6 +33,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -812,6 +815,44 @@ class LivingOpsRepository(
         }
     }
 
+    private val callableFunctions: FirebaseFunctions by lazy {
+        FirebaseFunctions.getInstance("asia-southeast1")
+    }
+
+    private suspend fun invokeCallable(name: String, payload: Map<String, Any>): Result<Map<String, Any?>> {
+        return try {
+            if (!BuildConfig.CALLABLE_P0_ENABLED) {
+                throw IllegalStateException("Callable P0 belum diaktifkan pada build ini.")
+            }
+            val response = callableFunctions.getHttpsCallable(name).call(payload).await()
+            val raw = response.data as? Map<*, *> ?: emptyMap<Any, Any>()
+            Result.success(raw.entries.mapNotNull { (key, value) ->
+                (key as? String)?.let { it to value }
+            }.toMap())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyPinCallable(workspaceId: String, actorKey: String, pin: String): Result<Map<String, Any?>> =
+        invokeCallable("verifyPin", mapOf("workspaceId" to workspaceId, "actorKey" to actorKey, "pin" to pin))
+
+    suspend fun voidTransactionCallable(
+        workspaceId: String, transactionId: String, reason: String, idempotencyKey: String
+    ): Result<Map<String, Any?>> = invokeCallable("voidTransaction", mapOf(
+        "workspaceId" to workspaceId, "transactionId" to transactionId,
+        "reason" to reason, "idempotencyKey" to idempotencyKey
+    ))
+
+    // Caller must persist idempotencyKey before first attempt and reuse it after cold restart.
+    suspend fun recordRoomTransactionCallable(payload: Map<String, Any>): Result<Map<String, Any?>> {
+        require(payload["idempotencyKey"] is String) {
+            "idempotencyKey wajib tersedia dan harus persisten sebelum transaksi dikirim."
+        }
+        return invokeCallable("recordRoomTransaction", payload)
+    }
     suspend fun voidTransaction(
         workspace: Workspace,
         transaction: RoomTransaction,
@@ -825,6 +866,15 @@ class LivingOpsRepository(
         return try {
             val uid = requireUserId()
             require(reason.isNotBlank()) { "Alasan pembatalan (Void) wajib diisi." }
+            if (BuildConfig.CALLABLE_P0_ENABLED) {
+                voidTransactionCallable(
+                    workspaceId = workspace.id,
+                    transactionId = transaction.id,
+                    reason = reason.trim().take(200),
+                    idempotencyKey = "void_${transaction.id}"
+                ).getOrThrow()
+                return Result.success(Unit)
+            }
             val now = System.currentTimeMillis()
             val wsRef = db.collection("workspaces").document(workspace.id)
             val batch = db.batch()
