@@ -96,6 +96,9 @@ Do not tighten current workspace/room/transaction write rules until every corres
 
 ## Migration and rollback
 
+- The Room v1→v2 schema change is forward-only for older installed binaries: a previously released v1 APK does not know the new column and cannot be assumed to open a v2 database. Do not downgrade to a v1 APK after installing this build. Roll back application behavior only with a hotfix that still understands Room schema v2, or first complete an explicitly tested data export/rollback procedure.
+- The Room migration preserves legacy rows but assigns `ownerUid = ''`; those rows are quarantined and are not synced or displayed to a signed-in account until ownership is independently verified.
+
 1. Deploy callable functions and tests first, targeting the named Firestore database explicitly.
 2. Release Android compatibility code that calls the new callables while legacy credential fields still exist.
 3. Run idempotent credential migration for each workspace; verify counts and owner/staff login before deleting legacy fields.
