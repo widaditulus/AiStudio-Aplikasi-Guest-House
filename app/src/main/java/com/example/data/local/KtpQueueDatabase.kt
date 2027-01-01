@@ -18,7 +18,8 @@ import kotlinx.coroutines.flow.Flow
 @Entity(tableName = "ktp_photo_queue", indices = [Index(value = ["ownerUid"])])
 data class KtpPhotoEntity(
     @PrimaryKey val id: String,
-    val ownerUid: String,\n    val workspaceId: String,
+    val ownerUid: String,
+    val workspaceId: String,
     val propertyId: String,
     val roomId: String,
     val transactionId: String,
