@@ -296,6 +296,41 @@ class LivingOpsViewModel(
         }
     }
 
+    // Async cutover entry points. Existing synchronous local-PIN methods remain for legacy builds.
+    // Switch UI callers only after members/{uid} and pinCredentials migration is complete.
+    fun loginAsOwnerWithCallable(pinInput: String) {
+        val ws = activeWorkspace.value ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.verifyPinCallable(ws.id, "owner", pinInput.trim())
+            _isBusy.value = false
+            result.onSuccess {
+                _forcedLogoutNotice.value = null
+                _roleSession.value = ActiveRoleSession.Owner(ws.ownerName)
+            }.onFailure { error ->
+                _uiMessage.value = error.localizedMessage ?: "Verifikasi PIN Owner gagal."
+            }
+        }
+    }
+
+    fun loginAsStaffWithCallable(staff: StaffMember, pinInput: String) {
+        val ws = activeWorkspace.value ?: return
+        if (!staff.active) {
+            _uiMessage.value = "Akun staf ${staff.name} tidak aktif."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.verifyPinCallable(ws.id, currentUserId, pinInput.trim())
+            _isBusy.value = false
+            result.onSuccess {
+                _forcedLogoutNotice.value = null
+                _roleSession.value = ActiveRoleSession.Staff(staff)
+            }.onFailure { error ->
+                _uiMessage.value = error.localizedMessage ?: "Verifikasi PIN staf gagal."
+            }
+        }
+    }
     fun loginAsOwner(pinInput: String): Boolean {
         val ws = activeWorkspace.value ?: return false
         return if (pinInput.trim() == ws.ownerPin) {
