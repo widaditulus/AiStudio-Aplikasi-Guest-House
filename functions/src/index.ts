@@ -150,7 +150,7 @@ export const verifyPin = onCall({ region: REGION, enforceAppCheck: true }, async
         lockUntilMillis: locked ? now + duration : 0,
         updatedAt: FieldValue.serverTimestamp()
       }, { merge: true });
-      tx.set(audit, makeAudit(uid, role, "PIN_FAILED", actorKey, { failures, locked, durationMs: duration }));
+      tx.set(audit, makeAudit(workspaceId, ws, uid, role, "PIN_FAILED", actorKey, { failures, locked, durationMs: duration }));
       return { valid: false };
     }
     if (!credential) {
