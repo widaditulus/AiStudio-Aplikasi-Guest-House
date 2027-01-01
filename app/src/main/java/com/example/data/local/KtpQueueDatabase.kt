@@ -75,6 +75,10 @@ abstract class KtpQueueDatabase : RoomDatabase() {
                 database.execSQL(
                     "ALTER TABLE ktp_photo_queue ADD COLUMN ownerUid TEXT NOT NULL DEFAULT ''"
                 )
+                // Remove locally cached token URLs; this does not revoke tokens already shared.
+                database.execSQL(
+                    "UPDATE ktp_photo_queue SET remoteDownloadUrl = NULL WHERE remoteDownloadUrl IS NOT NULL"
+                )
                 database.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_ktp_photo_queue_ownerUid ON ktp_photo_queue(ownerUid)"
                 )
