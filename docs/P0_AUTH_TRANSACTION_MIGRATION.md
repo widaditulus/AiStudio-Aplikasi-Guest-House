@@ -33,6 +33,7 @@ Cloud Storage Security Rules cross-service `firestore.get/exists` can only acces
 - Client-side delete is denied.
 - Other Storage paths are denied by default.
 - The client no longer requests a long-lived download-token URL; it records the Storage object path only.
+- The Room migration clears locally cached legacy download-token URLs. This does not revoke any previously issued token URL that may already have been copied or shared; those objects/tokens require a separate inventory and revocation/rewrite process.
 - This is intentionally an uploader-isolated interim policy. It does not grant owner cross-user access or assert staff branch authorization. A trusted backend must mediate owner/manager access in a later migration.
 - Existing legacy objects under `ktp_photos/{workspaceId}/{propertyId}/...` are not covered by the new rule. Do not deploy Storage rules until legacy objects and queued uploads have been inventoried and a migration/retention plan is approved.
 
