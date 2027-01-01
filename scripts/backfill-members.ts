@@ -186,65 +186,71 @@ async function main() {
     return;
   }
 
-  // Re-read critical anchors immediately before applying to reduce validation/write races.
-  const ownerCheck = await wsRef.get();
-  if (!ownerCheck.exists || ownerCheck.data()?.ownerUid !== manifest.expectedOwnerUid) {
-    fail("Workspace owner berubah setelah validasi; apply dibatalkan.");
-  }
-  for (const member of toCreate) {
-    const [staffCheck, memberCheck] = await Promise.all([
-      wsRef.collection("staff").doc(member.staffId).get(),
-      wsRef.collection("members").doc(member.uid).get()
-    ]);
-    const currentStaff = staffCheck.data();
-    if (!staffCheck.exists || memberCheck.exists || currentStaff?.ownerUid !== manifest.expectedOwnerUid ||
-        currentStaff?.workspaceId !== manifest.workspaceId ||
-        currentStaff?.assignedPropertyId !== member.assignedPropertyId || currentStaff?.active !== true) {
-      fail("Preflight berubah untuk UID " + member.uid + "; tidak ada batch yang dijalankan.");
-    }
-  }
+  // Each chunk uses a Firestore transaction: re-read owner, staff and target
+  // membership docs before any writes, so a concurrent mapping change fails closed.
   for (let offset = 0; offset < toCreate.length; offset += Math.floor(MAX_BATCH_OPERATIONS / 2)) {
     const chunk = toCreate.slice(offset, offset + Math.floor(MAX_BATCH_OPERATIONS / 2));
-    const batch = db.batch();
-    for (const member of chunk) {
-      const memberRef = wsRef.collection("members").doc(member.uid);
-      const logRef = wsRef.collection("audit_logs").doc(auditId(member.uid));
-      batch.set(memberRef, {
-        uid: member.uid,
-        role: member.role,
-        assignedPropertyId: member.assignedPropertyId,
-        staffId: member.staffId,
-        active: true,
-        workspaceId: manifest.workspaceId,
-        provisionedByUid: manifest.expectedOwnerUid,
-        mappingSource: "manually-reviewed-manifest",
-        updatedAt: FieldValue.serverTimestamp()
-      }, { merge: true });
-      batch.set(logRef, {
-        workspaceId: manifest.workspaceId,
-        ownerUid: manifest.expectedOwnerUid,
-        memberUids: workspaceMemberUids,
-        createdByUid: manifest.expectedOwnerUid,
-        actorUid: manifest.expectedOwnerUid,
-        actorRole: "OWNER",
-        actionType: "MEMBERSHIP_BACKFILL",
-        targetRef: "members/" + member.uid,
-        propertyId: member.assignedPropertyId,
-        summary: "Backfill membership mapping from manually reviewed manifest.",
-        details: {
-          uid: member.uid,
-          staffId: member.staffId,
-          assignedPropertyId: member.assignedPropertyId,
-          role: member.role,
-          source: "manually-reviewed-manifest"
-        },
-        offlineQueued: false,
-        clientTimestampMillis: Date.now(),
-        createdAt: FieldValue.serverTimestamp()
-      }, { merge: true });
-    }
     if (chunk.length * 2 > MAX_BATCH_OPERATIONS) fail("Internal error: batch exceeds Firestore operation limit.");
-    await batch.commit();
+    await db.runTransaction(async tx => {
+      const ownerSnap = await tx.get(wsRef);
+      if (!ownerSnap.exists || ownerSnap.data()?.ownerUid !== manifest.expectedOwnerUid) {
+        fail("Workspace owner berubah saat apply; chunk dibatalkan.");
+      }
+      const snapshots = await Promise.all(chunk.flatMap(member => [
+        tx.get(wsRef.collection("staff").doc(member.staffId)),
+        tx.get(wsRef.collection("members").doc(member.uid))
+      ]));
+      for (let index = 0; index < chunk.length; index++) {
+        const member = chunk[index];
+        const staffSnap = snapshots[index * 2];
+        const memberSnap = snapshots[index * 2 + 1];
+        const staff = staffSnap.data();
+        if (!staffSnap.exists || memberSnap.exists ||
+            staff?.ownerUid !== manifest.expectedOwnerUid ||
+            staff?.workspaceId !== manifest.workspaceId ||
+            staff?.assignedPropertyId !== member.assignedPropertyId ||
+            staff?.active !== true) {
+          fail("Mapping berubah atau members/" + member.uid + " muncul saat apply; chunk dibatalkan.");
+        }
+      }
+      for (const member of chunk) {
+        const memberRef = wsRef.collection("members").doc(member.uid);
+        const logRef = wsRef.collection("audit_logs").doc(auditId(member.uid));
+        tx.set(memberRef, {
+          uid: member.uid,
+          role: member.role,
+          assignedPropertyId: member.assignedPropertyId,
+          staffId: member.staffId,
+          active: true,
+          workspaceId: manifest.workspaceId,
+          provisionedByUid: manifest.expectedOwnerUid,
+          mappingSource: "manually-reviewed-manifest",
+          updatedAt: FieldValue.serverTimestamp()
+        }, { merge: true });
+        tx.set(logRef, {
+          workspaceId: manifest.workspaceId,
+          ownerUid: manifest.expectedOwnerUid,
+          memberUids: workspaceMemberUids,
+          createdByUid: manifest.expectedOwnerUid,
+          actorUid: manifest.expectedOwnerUid,
+          actorRole: "OWNER",
+          actionType: "MEMBERSHIP_BACKFILL",
+          targetRef: "members/" + member.uid,
+          propertyId: member.assignedPropertyId,
+          summary: "Backfill membership mapping from manually reviewed manifest.",
+          details: {
+            uid: member.uid,
+            staffId: member.staffId,
+            assignedPropertyId: member.assignedPropertyId,
+            role: member.role,
+            source: "manually-reviewed-manifest"
+          },
+          offlineQueued: false,
+          clientTimestampMillis: Date.now(),
+          createdAt: FieldValue.serverTimestamp()
+        }, { merge: true });
+      }
+    });
     console.log("Committed chunk " + (Math.floor(offset / (MAX_BATCH_OPERATIONS / 2)) + 1) +
       " (" + chunk.length + " members, " + (chunk.length * 2) + " writes).");
   }
