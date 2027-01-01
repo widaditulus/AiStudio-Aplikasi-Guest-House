@@ -491,6 +491,12 @@ class LivingOpsRepository(
             require(durationCount in 1..60) { "Durasi harus antara 1 sampai 60." }
             require(depositAmount in 0L..100_000_000L) { "Nominal deposit tidak valid." }
             require(discountAmount >= 0L) { "Nominal diskon tidak boleh negatif." }
+            if (!ktpLocalFilePath.isNullOrBlank()) {
+                require(!ktpPhotoId.isNullOrBlank()) { "ID foto KTP wajib tersedia." }
+                require(ktpFileSizeBytes in 1L..(148L * 1024L)) {
+                    "Ukuran foto KTP tidak valid."
+                }
+            }
             val count = durationCount
             val branch = PropertyCatalog.branchById(room.propertyId)
 
@@ -665,9 +671,6 @@ class LivingOpsRepository(
             // been accepted locally/server-side; otherwise a failed transaction
             // could leave an orphaned KTP upload with no matching guest record.
             if (!ktpLocalFilePath.isNullOrBlank() && !ktpPhotoId.isNullOrBlank()) {
-                require(ktpFileSizeBytes in 1L..(148L * 1024L)) {
-                    "Ukuran foto KTP tidak valid."
-                }
                 ktpPhotoDao.upsert(
                     KtpPhotoEntity(
                         id = ktpPhotoId,
