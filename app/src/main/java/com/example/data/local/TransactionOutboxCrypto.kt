@@ -40,7 +40,7 @@ class TransactionOutboxCrypto(private val alias: String = "livingops.transaction
             }
         is Iterable<*> -> value.joinToString(prefix = "[", postfix = "]") { canonicalValue(it) }
         is Array<*> -> value.joinToString(prefix = "[", postfix = "]") { canonicalValue(it) }
-        is Number -> JSONObject.numberToString(value)
+        is Number -> value.toString().also { require(it != "NaN" && it != "Infinity" && it != "-Infinity") { "JSON number tidak finite." } }
         is Boolean -> value.toString()
         else -> JSONObject.quote(value.toString())
     }

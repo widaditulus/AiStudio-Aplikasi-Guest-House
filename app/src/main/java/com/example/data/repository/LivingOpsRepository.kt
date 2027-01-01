@@ -856,6 +856,13 @@ class LivingOpsRepository(
             (error.message ?: error.javaClass.simpleName).take(240))
     }
 
+    private suspend fun markCallableIntentSucceeded(operation: String, workspaceId: String, key: String) {
+        val uid = requireUserId()
+        transactionOutboxDao?.markSucceeded(
+            uid, workspaceId, operation, key, System.currentTimeMillis()
+        )
+    }
+
     suspend fun recoverPendingCallableIntents(): List<Pair<String, Map<String, Any?>>> {
         val uid = requireUserId()
         val dao = transactionOutboxDao
