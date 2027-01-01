@@ -1,0 +1,15 @@
+{
+  "name": "aistudio-members-backfill",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "backfill:members": "tsx backfill-members.ts"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.2.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}
