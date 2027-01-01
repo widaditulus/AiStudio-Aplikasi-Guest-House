@@ -28,6 +28,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
@@ -225,6 +226,25 @@ class LivingOpsRepository(
         }
     }
 
+    private suspend fun syncMemberAccessInChunks(
+        query: Query,
+        members: List<String>,
+        updateTimestamp: Boolean
+    ) {
+        val documents = query.get().await().documents
+        documents.chunked(450).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { document ->
+                val updates = mutableMapOf<String, Any>("memberUids" to members)
+                if (updateTimestamp) {
+                    updates["updatedAt"] = FieldValue.serverTimestamp()
+                }
+                batch.update(document.reference, updates)
+            }
+            batch.commit().await()
+        }
+    }
+
     suspend fun createOwnerWorkspace(ownerName: String, ownerPin: String): Result<Workspace> {
         val workspaceId = "ws_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val path = "workspaces/$workspaceId"
@@ -384,41 +404,53 @@ class LivingOpsRepository(
     suspend fun syncWorkspaceMemberAccessToChildren(workspace: Workspace): Result<Unit> {
         return try {
             val uid = requireUserId()
-            if (workspace.ownerUid != uid) return Result.success(Unit)
+            if (workspace.ownerUid != uid) {
+                return Result.failure(SecurityException("Hanya Owner yang dapat menyinkronkan akses anggota."))
+            }
             val wsRef = db.collection("workspaces").document(workspace.id)
-            val batch = db.batch()
             val members = workspace.memberUids
-
-            val roomsSnap = wsRef.collection("rooms").whereArrayContains("memberUids", uid).get().await()
-            roomsSnap.documents.forEach { doc ->
-                batch.update(doc.reference, mapOf("memberUids" to members, "updatedAt" to FieldValue.serverTimestamp()))
-            }
-            val staffSnap = wsRef.collection("staff").whereArrayContains("memberUids", uid).get().await()
-            staffSnap.documents.forEach { doc ->
-                batch.update(doc.reference, mapOf("memberUids" to members, "updatedAt" to FieldValue.serverTimestamp()))
-            }
-            val txSnap = wsRef.collection("transactions").whereArrayContains("memberUids", uid).get().await()
-            txSnap.documents.forEach { doc ->
-                batch.update(doc.reference, mapOf("memberUids" to members, "updatedAt" to FieldValue.serverTimestamp()))
-            }
-            val pettySnap = wsRef.collection("petty_cash").whereArrayContains("memberUids", uid).get().await()
-            pettySnap.documents.forEach { doc ->
-                batch.update(doc.reference, mapOf("memberUids" to members, "updatedAt" to FieldValue.serverTimestamp()))
-            }
-            val logSnap = wsRef.collection("audit_logs").whereArrayContains("memberUids", uid).get().await()
-            logSnap.documents.forEach { doc ->
-                batch.update(doc.reference, mapOf("memberUids" to members))
-            }
-            val handoverSnap = wsRef.collection("shift_handovers").whereArrayContains("memberUids", uid).get().await()
-            handoverSnap.documents.forEach { doc ->
-                batch.update(doc.reference, mapOf("memberUids" to members))
-            }
-            val reservationSnap = wsRef.collection("reservations").whereArrayContains("memberUids", uid).get().await()
-            reservationSnap.documents.forEach { doc ->
-                batch.update(doc.reference, mapOf("memberUids" to members, "updatedAt" to FieldValue.serverTimestamp()))
+            require(members.isNotEmpty() && workspace.ownerUid in members) {
+                "Daftar anggota workspace tidak valid."
             }
 
-            batch.commit().await()
+            // Firestore limits each WriteBatch to 500 writes. Keep headroom below
+            // the limit and commit each collection in independently retryable chunks.
+            syncMemberAccessInChunks(
+                wsRef.collection("rooms").whereArrayContains("memberUids", uid),
+                members,
+                updateTimestamp = true
+            )
+            syncMemberAccessInChunks(
+                wsRef.collection("staff").whereArrayContains("memberUids", uid),
+                members,
+                updateTimestamp = true
+            )
+            syncMemberAccessInChunks(
+                wsRef.collection("transactions").whereArrayContains("memberUids", uid),
+                members,
+                updateTimestamp = true
+            )
+            syncMemberAccessInChunks(
+                wsRef.collection("petty_cash").whereArrayContains("memberUids", uid),
+                members,
+                updateTimestamp = true
+            )
+            syncMemberAccessInChunks(
+                wsRef.collection("audit_logs").whereArrayContains("memberUids", uid),
+                members,
+                updateTimestamp = false
+            )
+            syncMemberAccessInChunks(
+                wsRef.collection("shift_handovers").whereArrayContains("memberUids", uid),
+                members,
+                updateTimestamp = false
+            )
+            syncMemberAccessInChunks(
+                wsRef.collection("reservations").whereArrayContains("memberUids", uid),
+                members,
+                updateTimestamp = true
+            )
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -456,15 +488,27 @@ class LivingOpsRepository(
             val uid = requireUserId()
             val cleanGuest = guestName.trim()
             require(cleanGuest.isNotBlank()) { "Nama tamu wajib diisi." }
-            val count = durationCount.coerceAtLeast(1)
+            require(durationCount in 1..60) { "Durasi harus antara 1 sampai 60." }
+            require(depositAmount in 0L..100_000_000L) { "Nominal deposit tidak valid." }
+            require(discountAmount >= 0L) { "Nominal diskon tidak boleh negatif." }
+            if (!ktpLocalFilePath.isNullOrBlank()) {
+                require(!ktpPhotoId.isNullOrBlank()) { "ID foto KTP wajib tersedia." }
+                require(ktpFileSizeBytes in 1L..(148L * 1024L)) {
+                    "Ukuran foto KTP tidak valid."
+                }
+            }
+            val count = durationCount
             val branch = PropertyCatalog.branchById(room.propertyId)
 
             val unitRate = when (packageType) {
                 PackageType.HARIAN, PackageType.BULANAN -> room.nightlyOrMonthlyRate
                 PackageType.TRANSIT_6H, PackageType.MINGGUAN -> room.transitOrWeeklyRate
             }
-            val baseAmount = unitRate * count
-            val safeDiscount = discountAmount.coerceIn(0L, baseAmount)
+            require(unitRate in 0L..100_000_000L) { "Tarif kamar tidak valid." }
+            val baseAmount = Math.multiplyExact(unitRate, count.toLong())
+            require(baseAmount <= 100_000_000L) { "Total tarif melebihi batas transaksi." }
+            require(discountAmount <= baseAmount) { "Diskon tidak boleh melebihi tarif kamar." }
+            val safeDiscount = discountAmount
             val roomSubtotal = (baseAmount - safeDiscount).coerceAtLeast(0L)
             val dpAlreadyPaid = if ((txType == TxType.CHECK_IN || txType == TxType.KOS_PAYMENT) && linkedReservation != null) {
                 linkedReservation.downPaymentAmount.coerceIn(0L, roomSubtotal)
@@ -475,7 +519,8 @@ class LivingOpsRepository(
             val pb1TaxAmount = if (branch.pb1Percent > 0.0) {
                 kotlin.math.round(payableRoomCharge * branch.pb1Percent).toLong()
             } else 0L
-            val totalPaid = payableRoomCharge + depositAmount.coerceAtLeast(0L)
+            val totalPaid = Math.addExact(payableRoomCharge, depositAmount)
+            require(totalPaid <= 200_000_000L) { "Total pembayaran melebihi batas transaksi." }
             val qrisMdrAmount = if (paymentMethod == PaymentMethod.QRIS) {
                 kotlin.math.round(totalPaid * 0.007).toLong()
             } else 0L
@@ -508,24 +553,6 @@ class LivingOpsRepository(
                 !ktpLocalFilePath.isNullOrBlank() -> "PENDING"
                 room.ktpSyncStatus.isNotBlank() -> room.ktpSyncStatus
                 else -> ""
-            }
-
-            // Enqueue compressed KTP in Room if provided
-            if (!ktpLocalFilePath.isNullOrBlank() && !ktpPhotoId.isNullOrBlank()) {
-                ktpPhotoDao.upsert(
-                    KtpPhotoEntity(
-                        id = ktpPhotoId,
-                        workspaceId = workspace.id,
-                        propertyId = room.propertyId,
-                        roomId = room.id,
-                        transactionId = txId,
-                        guestName = cleanGuest,
-                        localFilePath = ktpLocalFilePath,
-                        fileSizeBytes = ktpFileSizeBytes,
-                        syncStatus = "PENDING",
-                        createdAtMillis = now
-                    )
-                )
             }
 
             val wsRef = db.collection("workspaces").document(workspace.id)
@@ -639,6 +666,26 @@ class LivingOpsRepository(
             )
 
             commitOfflineFriendly(batch.commit(), OperationType.WRITE, path)
+
+            // Only enqueue the identity document after the transaction write has
+            // been accepted locally/server-side; otherwise a failed transaction
+            // could leave an orphaned KTP upload with no matching guest record.
+            if (!ktpLocalFilePath.isNullOrBlank() && !ktpPhotoId.isNullOrBlank()) {
+                ktpPhotoDao.upsert(
+                    KtpPhotoEntity(
+                        id = ktpPhotoId,
+                        workspaceId = workspace.id,
+                        propertyId = room.propertyId,
+                        roomId = room.id,
+                        transactionId = txId,
+                        guestName = cleanGuest,
+                        localFilePath = ktpLocalFilePath,
+                        fileSizeBytes = ktpFileSizeBytes,
+                        syncStatus = "PENDING",
+                        createdAtMillis = now
+                    )
+                )
+            }
             networkSyncMonitor.triggerAutoSync()
 
             Result.success(

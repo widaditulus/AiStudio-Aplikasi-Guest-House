@@ -12,6 +12,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.storage.storage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,7 +68,8 @@ class NetworkSyncMonitor(
     private fun checkCurrentOnline(): Boolean {
         val active = connectivityManager.activeNetwork ?: return false
         val caps = connectivityManager.getNetworkCapabilities(active) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     private fun updateNetworkState() {
@@ -95,7 +97,7 @@ class NetworkSyncMonitor(
                     for (item in pending) {
                         if (!_isOnline.value) break
                         val file = File(item.localFilePath)
-                        if (!file.exists()) {
+                        if (!file.isFile) {
                             ktpPhotoDao.updateSyncState(
                                 id = item.id,
                                 status = "ERROR",
@@ -121,7 +123,36 @@ class NetworkSyncMonitor(
                             val ref = storage.reference.child(storagePath)
                             ref.putFile(Uri.fromFile(file)).await()
                             val downloadUrl = ref.downloadUrl.await().toString()
-                            val now = System.currentTimeMillis()
+
+                            // Treat the upload as complete only after all Firestore references
+                            // have been updated successfully. The batch keeps room/transaction
+                            // metadata in sync atomically and can safely be retried.
+                            val metadataBatch = db.batch()
+                            var hasMetadataUpdates = false
+                            val workspaceRef = db.collection("workspaces").document(item.workspaceId)
+                            if (item.transactionId.isNotBlank()) {
+                                metadataBatch.update(
+                                    workspaceRef.collection("transactions").document(item.transactionId),
+                                    mapOf(
+                                        "ktpSyncStatus" to "SYNCED",
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                                hasMetadataUpdates = true
+                            }
+                            if (item.roomId.isNotBlank()) {
+                                metadataBatch.update(
+                                    workspaceRef.collection("rooms").document(item.roomId),
+                                    mapOf(
+                                        "ktpSyncStatus" to "SYNCED",
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                )
+                                hasMetadataUpdates = true
+                            }
+                            if (hasMetadataUpdates) {
+                                metadataBatch.commit().await()
+                            }
 
                             ktpPhotoDao.updateSyncState(
                                 id = item.id,
@@ -129,30 +160,10 @@ class NetworkSyncMonitor(
                                 remotePath = storagePath,
                                 downloadUrl = downloadUrl,
                                 errorMessage = null,
-                                syncedAtMillis = now
+                                syncedAtMillis = System.currentTimeMillis()
                             )
-
-                            // Update transaction & room ktpSyncStatus in Firestore
-                            if (item.transactionId.isNotBlank()) {
-                                db.collection("workspaces").document(item.workspaceId)
-                                    .collection("transactions").document(item.transactionId)
-                                    .update(
-                                        mapOf(
-                                            "ktpSyncStatus" to "SYNCED",
-                                            "updatedAt" to FieldValue.serverTimestamp()
-                                        )
-                                    )
-                            }
-                            if (item.roomId.isNotBlank()) {
-                                db.collection("workspaces").document(item.workspaceId)
-                                    .collection("rooms").document(item.roomId)
-                                    .update(
-                                        mapOf(
-                                            "ktpSyncStatus" to "SYNCED",
-                                            "updatedAt" to FieldValue.serverTimestamp()
-                                        )
-                                    )
-                            }
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             Log.w(TAG, "KTP upload deferred (${item.id}): ${e.message}")
                             ktpPhotoDao.updateSyncState(
@@ -160,7 +171,7 @@ class NetworkSyncMonitor(
                                 status = "ERROR",
                                 remotePath = null,
                                 downloadUrl = null,
-                                errorMessage = e.localizedMessage ?: "Gagal unggah ke Storage",
+                                errorMessage = e.localizedMessage ?: "Gagal unggah atau memperbarui metadata KTP",
                                 syncedAtMillis = null
                             )
                         }
