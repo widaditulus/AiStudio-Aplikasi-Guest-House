@@ -26,6 +26,8 @@ Cloud Storage Security Rules cross-service `firestore.get/exists` can only acces
 ## Storage policy introduced in this tranche
 
 - New object layout: `ktp_photos/{uploaderUid}/{workspaceId}/{propertyId}/{photoId}.jpg`.
+- Room queue schema is migrated from v1 to v2 with `ownerUid`; queue reads, pending counts, upload selection, and status updates are scoped to that UID.
+- Legacy queue rows receive an empty UID during migration and are quarantined (not automatically uploaded under whichever account signs in). They require a separately verified recovery or deletion process.
 - Only the authenticated uploader UID may read or write within their own namespace.
 - Uploads must be JPEG and no larger than 148 KiB.
 - Client-side delete is denied.
