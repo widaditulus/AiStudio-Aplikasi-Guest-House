@@ -189,9 +189,11 @@ class LivingOpsRepository(
         )
     }
 
-    fun observeKtpQueue(): Flow<List<KtpPhotoEntity>> = ktpPhotoDao.observeAll()
+    fun observeKtpQueue(ownerUid: String): Flow<List<KtpPhotoEntity>> =
+        ktpPhotoDao.observeAll(ownerUid)
 
-    fun observePendingKtpCount(): Flow<Int> = ktpPhotoDao.observePendingCount()
+    fun observePendingKtpCount(ownerUid: String): Flow<Int> =
+        ktpPhotoDao.observePendingCount(ownerUid)
 
     private suspend fun handleStreamError(
         error: Throwable,
@@ -515,6 +517,7 @@ class LivingOpsRepository(
                 ktpPhotoDao.upsert(
                     KtpPhotoEntity(
                         id = ktpPhotoId,
+                        ownerUid = uid,
                         workspaceId = workspace.id,
                         propertyId = room.propertyId,
                         roomId = room.id,
