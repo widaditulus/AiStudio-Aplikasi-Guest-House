@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { applicationDefault, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore } from "firebase-admin/firestore";
 
 const DATABASE_ID = "ai-studio-android-livingop-0ca53950-c968-4a57-80b8-5fc7d5ea5f00";
@@ -9,6 +10,7 @@ const MAX_BATCH_OPERATIONS = 400;
 
 type ManifestMember = {
   uid: string;
+  expectedEmail: string;
   staffId: string;
   assignedPropertyId: string;
   role: "STAFF" | "MANAGER";
@@ -52,8 +54,9 @@ function validateManifestShape(value: unknown): Manifest {
   const seenStaffIds = new Set<string>();
   for (const [index, raw] of members.entries()) {
     if (!isRecord(raw)) fail("members[" + index + "] harus berupa object.");
-    const { uid, staffId, assignedPropertyId, role, active } = raw;
+    const { uid, expectedEmail, staffId, assignedPropertyId, role, active } = raw;
     if (typeof uid !== "string" || !uid.trim() || uid.includes("/")) fail("members[" + index + "].uid tidak valid.");
+    if (typeof expectedEmail !== "string" || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(expectedEmail)) fail("members[" + index + "].expectedEmail wajib berupa email valid untuk cross-check Firebase Auth.");
     if (typeof staffId !== "string" || !staffId.trim() || staffId.includes("/")) fail("members[" + index + "].staffId tidak valid.");
     if (typeof assignedPropertyId !== "string" || !ALLOWED_PROPERTIES.has(assignedPropertyId)) fail("members[" + index + "].assignedPropertyId tidak dikenal.");
     if (role !== "STAFF" && role !== "MANAGER") fail("members[" + index + "].role harus STAFF atau MANAGER.");
@@ -88,11 +91,24 @@ async function main() {
   if (workspace.ownerUid !== manifest.expectedOwnerUid) {
     fail("ownerUid workspace tidak sama dengan expectedOwnerUid manifest.");
   }
+  const ownerUser = await getAuth(app).getUser(manifest.expectedOwnerUid);
+  if (ownerUser.disabled) fail("Firebase Auth Owner sedang disabled.");
   const workspaceMemberUids = Array.isArray(workspace.memberUids) ? workspace.memberUids : [];
   const validated: ValidatedMember[] = [];
   const mismatches: string[] = [];
 
   for (const member of manifest.members) {
+    let authUser;
+    try {
+      authUser = await getAuth(app).getUser(member.uid);
+    } catch {
+      mismatches.push(member.uid + ": UID tidak ditemukan di Firebase Authentication.");
+      continue;
+    }
+    if (authUser.disabled || (authUser.email ?? "").toLowerCase() !== member.expectedEmail.toLowerCase()) {
+      mismatches.push(member.uid + ": akun Auth disabled atau expectedEmail tidak cocok.");
+      continue;
+    }
     if (!workspaceMemberUids.includes(member.uid)) {
       mismatches.push(member.uid + ": UID tidak tercantum di workspace.memberUids (invite/join belum terverifikasi).");
       continue;
@@ -170,6 +186,18 @@ async function main() {
   const ownerCheck = await wsRef.get();
   if (!ownerCheck.exists || ownerCheck.data()?.ownerUid !== manifest.expectedOwnerUid) {
     fail("Workspace owner berubah setelah validasi; apply dibatalkan.");
+  }
+  for (const member of toCreate) {
+    const [staffCheck, memberCheck] = await Promise.all([
+      wsRef.collection("staff").doc(member.staffId).get(),
+      wsRef.collection("members").doc(member.uid).get()
+    ]);
+    const currentStaff = staffCheck.data();
+    if (!staffCheck.exists || memberCheck.exists || currentStaff?.ownerUid !== manifest.expectedOwnerUid ||
+        currentStaff?.workspaceId !== manifest.workspaceId ||
+        currentStaff?.assignedPropertyId !== member.assignedPropertyId || currentStaff?.active !== true) {
+      fail("Preflight berubah untuk UID " + member.uid + "; tidak ada batch yang dijalankan.");
+    }
   }
   for (let offset = 0; offset < toCreate.length; offset += Math.floor(MAX_BATCH_OPERATIONS / 2)) {
     const chunk = toCreate.slice(offset, offset + Math.floor(MAX_BATCH_OPERATIONS / 2));
