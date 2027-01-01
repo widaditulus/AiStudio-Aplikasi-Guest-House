@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: p0-gates-${{ github.ref }}
@@ -37,18 +37,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Bootstrap lockfile when absent
-        if: hashFiles('scripts/package-lock.json') == ''
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          cache: npm
+          cache-dependency-path: scripts/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
-      - name: Upload generated lockfile
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: p0-generated-lockfiles-scripts
-          path: scripts/package-lock.json
-          if-no-files-found: warn
 
   functions:
     name: Functions npm ci + build
@@ -61,18 +53,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Bootstrap lockfile when absent
-        if: hashFiles('functions/package-lock.json') == ''
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build
-      - name: Upload generated lockfile
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: p0-generated-lockfiles-functions
-          path: functions/package-lock.json
-          if-no-files-found: warn
 
   android:
     name: Android assembleDebug
@@ -84,36 +68,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Assert Callable P0 remains disabled
+        run: grep -F 'buildConfigField("boolean", "CALLABLE_P0_ENABLED", "false")' app/build.gradle.kts
       - name: Assemble debug APK
         run: ./gradlew --no-daemon assembleDebug
-
-  persist-lockfiles:
-    name: Commit generated npm lockfiles
-    if: github.event_name == 'push'
-    needs: [scripts, functions]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: security/p0-auth-rules-antidoublebooking
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-      - name: Generate deterministic lockfiles
-        run: |
-          npm --prefix scripts install --package-lock-only --ignore-scripts --no-audit --no-fund
-          npm --prefix functions install --package-lock-only --ignore-scripts --no-audit --no-fund
-      - name: Commit lockfiles and dispatch verification on the committed HEAD
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add scripts/package-lock.json functions/package-lock.json
-          if git diff --cached --quiet; then
-            echo "Lockfiles are already current."
-          else
-            git commit -m "build(p0): add reproducible npm lockfiles"
-            git push origin HEAD:security/p0-auth-rules-antidoublebooking
-          fi
-          gh workflow run p0-gates.yml --ref security/p0-auth-rules-antidoublebooking
