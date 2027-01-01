@@ -98,7 +98,9 @@ class NetworkSyncMonitor(
                         val file = File(item.localFilePath)
                         if (!file.exists()) {
                             ktpPhotoDao.updateSyncState(
-                                id = item.id,\n                                ownerUid = uploaderUid,\n                                status = "ERROR",
+                                id = item.id,
+                                ownerUid = uploaderUid,
+                                status = "ERROR",
                                 remotePath = null,
                                 downloadUrl = null,
                                 errorMessage = "File lokal tidak ditemukan",
@@ -108,7 +110,9 @@ class NetworkSyncMonitor(
                         }
 
                         ktpPhotoDao.updateSyncState(
-                            id = item.id,\n                            ownerUid = uploaderUid,\n                            status = "SYNCING",
+                            id = item.id,
+                            ownerUid = uploaderUid,
+                            status = "SYNCING",
                             remotePath = null,
                             downloadUrl = null,
                             errorMessage = null,
@@ -128,7 +132,9 @@ class NetworkSyncMonitor(
                             val now = System.currentTimeMillis()
 
                             ktpPhotoDao.updateSyncState(
-                                id = item.id,\n                                ownerUid = uploaderUid,\n                                status = "SYNCED",
+                                id = item.id,
+                                ownerUid = uploaderUid,
+                                status = "SYNCED",
                                 remotePath = storagePath,
                                 downloadUrl = null,
                                 errorMessage = null,
@@ -159,7 +165,9 @@ class NetworkSyncMonitor(
                         } catch (e: Exception) {
                             Log.w(TAG, "KTP upload deferred (${item.id}): ${e.message}")
                             ktpPhotoDao.updateSyncState(
-                                id = item.id,\n                                ownerUid = uploaderUid,\n                                status = "ERROR",
+                                id = item.id,
+                                ownerUid = uploaderUid,
+                                status = "ERROR",
                                 remotePath = null,
                                 downloadUrl = null,
                                 errorMessage = e.localizedMessage ?: "Gagal unggah ke Storage",
