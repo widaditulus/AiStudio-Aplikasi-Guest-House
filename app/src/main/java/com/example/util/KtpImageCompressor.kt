@@ -11,8 +11,9 @@ import java.io.File
 import java.io.FileOutputStream
 
 object KtpImageCompressor {
-    private const val MAX_BYTES = 148 * 1024 // Strictly < 150 KB
+    private const val MAX_BYTES = 148 * 1024
     private const val MAX_DIMENSION = 1080
+    private val SAFE_PHOTO_ID = Regex("^[A-Za-z0-9_-]{1,100}$")
 
     data class CompressedKtpResult(
         val filePath: String,
@@ -24,12 +25,24 @@ object KtpImageCompressor {
         sourceUri: Uri,
         photoId: String
     ): Result<CompressedKtpResult> = withContext(Dispatchers.IO) {
+        if (!SAFE_PHOTO_ID.matches(photoId)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("ID foto KTP tidak valid.")
+            )
+        }
+
+        var bitmapToRecycle: Bitmap? = null
         try {
             val resolver = context.contentResolver
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(sourceUri)?.use { input ->
+            val boundsDecoded = resolver.openInputStream(sourceUri)?.use { input ->
                 BitmapFactory.decodeStream(input, null, boundsOpts)
-            } ?: return@withContext Result.failure(IllegalStateException("Gagal membaca foto KTP"))
+            }
+            if (boundsDecoded == null || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Format atau isi foto KTP tidak valid.")
+                )
+            }
 
             var sampleSize = 1
             val longest = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
@@ -40,37 +53,77 @@ object KtpImageCompressor {
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val decoded = resolver.openInputStream(sourceUri)?.use { input ->
                 BitmapFactory.decodeStream(input, null, decodeOpts)
-            } ?: return@withContext Result.failure(IllegalStateException("Gagal memproses bitmap KTP"))
+            } ?: return@withContext Result.failure(
+                IllegalStateException("Gagal memproses bitmap KTP.")
+            )
 
             val scaled = scaleDownIfNeeded(decoded, MAX_DIMENSION)
             if (scaled !== decoded) decoded.recycle()
+            bitmapToRecycle = scaled
 
             val baos = ByteArrayOutputStream()
             var quality = 85
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-            while (baos.size() > MAX_BYTES && quality > 25) {
-                baos.reset()
-                quality -= 10
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Gagal mengompresi foto KTP.")
+                )
             }
 
-            // If still above 150KB, scale down dimensions further
+            while (baos.size() > MAX_BYTES && quality > 25) {
+                quality = (quality - 10).coerceAtLeast(25)
+                baos.reset()
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Gagal mengompresi foto KTP.")
+                    )
+                }
+            }
+
             var currentBitmap = scaled
             while (baos.size() > MAX_BYTES && currentBitmap.width > 400) {
-                val nextW = (currentBitmap.width * 0.75f).toInt().coerceAtLeast(320)
-                val nextH = (currentBitmap.height * 0.75f).toInt().coerceAtLeast(200)
+                val ratio = 0.75f
+                val nextW = (currentBitmap.width * ratio).toInt().coerceAtLeast(320)
+                val nextH = (currentBitmap.height * ratio).toInt().coerceAtLeast(200)
                 val resized = Bitmap.createScaledBitmap(currentBitmap, nextW, nextH, true)
                 if (resized !== currentBitmap) currentBitmap.recycle()
                 currentBitmap = resized
+                bitmapToRecycle = currentBitmap
                 baos.reset()
-                currentBitmap.compress(Bitmap.CompressFormat.JPEG, 55, baos)
+                if (!currentBitmap.compress(Bitmap.CompressFormat.JPEG, 50, baos)) {
+                    return@withContext Result.failure(
+                        IllegalStateException("Gagal mengompresi foto KTP.")
+                    )
+                }
             }
-            currentBitmap.recycle()
 
-            val dir = File(context.filesDir, "ktp_photos").apply { mkdirs() }
+            if (baos.size() > MAX_BYTES) {
+                return@withContext Result.failure(
+                    IllegalStateException("Ukuran foto KTP masih melebihi batas 148 KB.")
+                )
+            }
+
+            val dir = File(context.filesDir, "ktp_photos")
+            if (!dir.exists() && !dir.mkdirs()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Folder penyimpanan foto KTP tidak dapat dibuat.")
+                )
+            }
+
             val outFile = File(dir, "$photoId.jpg")
-            FileOutputStream(outFile).use { fos ->
-                fos.write(baos.toByteArray())
+            val tempFile = File(dir, "$photoId.jpg.tmp")
+            try {
+                FileOutputStream(tempFile).use { fos ->
+                    fos.write(baos.toByteArray())
+                    fos.fd.sync()
+                }
+                if (outFile.exists() && !outFile.delete()) {
+                    throw IllegalStateException("File foto KTP lama tidak dapat diganti.")
+                }
+                if (!tempFile.renameTo(outFile)) {
+                    throw IllegalStateException("File foto KTP gagal disimpan secara atomik.")
+                }
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
             }
 
             Result.success(
@@ -81,6 +134,8 @@ object KtpImageCompressor {
             )
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            bitmapToRecycle?.let { if (!it.isRecycled) it.recycle() }
         }
     }
 
