@@ -7,7 +7,7 @@ This utility targets the named Firestore database configured by the app:
 
 - Default mode is dry-run; it never writes.
 - Writes require an explicit `--apply`.
-- A manifest must contain manually reviewed Firebase Auth UIDs and exact legacy staff document IDs.
+- A manifest must contain manually reviewed Firebase Auth UIDs, expected Auth emails, and exact legacy staff document IDs. The script verifies each UID through Firebase Auth and cross-checks the email and disabled state.
 - Duplicate UIDs/staff IDs, missing staff docs, owner/workspace mismatch, property mismatch, inactive staff, non-workspace members, or conflicting existing member docs fail closed.
 - The script does not write or delete `ownerPin`, `pinCode`, or `pinCredentials`.
 - Each new member uses two writes (member + audit); chunks are capped at 400 operations.
@@ -25,7 +25,7 @@ npm run backfill:members -- --manifest members-mapping.json
 npm run backfill:members -- --manifest members-mapping.json --apply
 ```
 
-Set projectId, workspaceId, expectedOwnerUid and each member entry in members-mapping.json only after independently verifying the Google/Firebase Auth UID and the staff profile assignment with the workspace owner. Never commit a real service-account JSON file or populated production manifest.
+Set projectId, workspaceId, expectedOwnerUid and each member entry in members-mapping.json only after independently verifying the Google/Firebase Auth UID, Auth email, and staff profile assignment with the workspace owner. Example member entry:\n\n```json\n{\n  "uid": "verified-firebase-auth-uid",\n  "expectedEmail": "verified.staff@example.com",\n  "staffId": "staff_pulosari_1",\n  "assignedPropertyId": "pulosari",\n  "role": "STAFF",\n  "active": true\n}\n```\n\nThe script also requires the UID to already appear in the workspace `memberUids` list, which is the current app invite/join membership marker. Never commit a real service-account JSON file or populated production manifest.
 
 ## Rollback
 
