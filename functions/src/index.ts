@@ -71,10 +71,16 @@ async function requireMember(workspaceId: string, uid: string, propertyId?: stri
 function auditRef(wsRef: DocumentReference, id: string) {
   return wsRef.collection("audit_logs").doc(id);
 }
-function makeAudit(uid: string, role: string, action: string, target: string, details: Data) {
+function makeAudit(workspaceId: string, workspace: Data, uid: string, role: string,
+  action: string, target: string, details: Data) {
   return {
-    createdByUid: uid, actorUid: uid, actorRole: role, actionType: action,
-    targetRef: target, details, createdAt: FieldValue.serverTimestamp()
+    workspaceId, ownerUid: workspace.ownerUid,
+    memberUids: Array.isArray(workspace.memberUids) ? workspace.memberUids : [uid],
+    createdByUid: uid, actorId: uid, actorUid: uid, actorName: uid, actorRole: role,
+    propertyId: typeof details.propertyId === "string" ? details.propertyId : "all",
+    actionType: action, targetRef: target, summary: action, details,
+    offlineQueued: false, clientTimestampMillis: Date.now(),
+    createdAt: FieldValue.serverTimestamp()
   };
 }
 function checkPin(pin: string, credential: Data): boolean {
@@ -154,7 +160,7 @@ export const verifyPin = onCall({ region: REGION, enforceAppCheck: true }, async
     }
     tx.set(rateRef, { failedCount: 0, windowStartedAtMillis: 0, lockUntilMillis: 0,
       lockLevel: 0, lastSuccessAt: FieldValue.serverTimestamp() }, { merge: true });
-    tx.set(audit, makeAudit(uid, role, "PIN_VERIFIED", actorKey, {}));
+    tx.set(audit, makeAudit(workspaceId, ws, uid, role, "PIN_VERIFIED", actorKey, {}));
     return { valid: true };
   });
   if (!result.valid) throw new HttpsError("permission-denied", "PIN tidak cocok.");
@@ -169,7 +175,7 @@ export const voidTransaction = onCall({ region: REGION, enforceAppCheck: true },
   const idempotencyKey = str(request.data.idempotencyKey, "idempotencyKey", 128);
   const payload = { workspaceId, transactionId, reason };
   const hash = payloadHash(payload);
-  const { wsRef, role } = await requireMember(workspaceId, uid);
+  const { wsRef, ws, role } = await requireMember(workspaceId, uid);
   if (role !== "OWNER") throw new HttpsError("permission-denied", "VOID hanya dapat dilakukan Owner.");
   const idemRef = wsRef.collection("idempotency").doc(idempotencyKey);
   const txRef = wsRef.collection("transactions").doc(transactionId);
@@ -195,7 +201,7 @@ export const voidTransaction = onCall({ region: REGION, enforceAppCheck: true },
       amount: Number(original.totalPaid ?? 0), reason, createdByUid: uid,
       createdAt: FieldValue.serverTimestamp()
     });
-    tx.create(logRef, makeAudit(uid, role, "TRANSACTION_VOIDED", transactionId, { reason, reversalId: reversalRef.id }));
+    tx.create(logRef, makeAudit(workspaceId, ws, uid, role, "TRANSACTION_VOIDED", transactionId, { reason, reversalId: reversalRef.id, propertyId: original.propertyId }));
     tx.create(idemRef, { payloadHash: hash, result, operation: "voidTransaction",
       createdByUid: uid, createdAt: FieldValue.serverTimestamp() });
     return result;
@@ -314,7 +320,7 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
     if (reservationRef && reservation) tx.update(reservationRef, {
       status: "CHECKED_IN", checkInTransactionId: txRef.id, updatedAt: FieldValue.serverTimestamp()
     });
-    tx.create(logRef, makeAudit(uid, role, txType, roomId, { transactionId: txRef.id, totalPaid }));
+    tx.create(logRef, makeAudit(workspaceId, ws, uid, role, txType, roomId, { transactionId: txRef.id, totalPaid, propertyId }));
     tx.create(idemRef, { payloadHash: hash, result, operation: "recordRoomTransaction",
       createdByUid: uid, createdAt: FieldValue.serverTimestamp() });
     return result;
