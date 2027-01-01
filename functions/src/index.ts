@@ -18,10 +18,10 @@ const str = (v: unknown, name: string, max = 160): string => {
   return v.trim();
 };
 const int = (v: unknown, name: string, min = 0): number => {
-  if (!Number.isSafeInteger(v) || (v as number) < min) {
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < min) {
     throw new HttpsError("invalid-argument", `Field ${name} tidak valid.`);
   }
-  return v as number;
+  return v;
 };
 const payloadHash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(sortObject(value))).digest("hex");
@@ -46,7 +46,7 @@ function membershipData(data: Data | undefined, uid: string) {
   }
   const role = str(data.role, "member.role", 20).toUpperCase();
   const assignedPropertyId = typeof data.assignedPropertyId === "string" ? data.assignedPropertyId : null;
-  return { role, assignedPropertyId };
+  return { role, assignedPropertyId, staffId: typeof data.staffId === "string" ? data.staffId : null };
 }
 async function requireMember(workspaceId: string, uid: string, propertyId?: string) {
   const wsRef = db.collection("workspaces").doc(workspaceId);
@@ -280,7 +280,7 @@ export const recordRoomTransaction = onCall({ region: REGION, enforceAppCheck: t
     // Query all scheduled reservations for this room inside the transaction.
     const reservationsQuery = wsRef.collection("reservations")
       .where("roomId", "==", roomId).where("status", "==", "TERJADWAL");
-    const reservations = await tx.get(reservationsQuery);
+    const reservations = await tx.get(reservationsQuery);\n    const activeTransactions = await tx.get(wsRef.collection("transactions")\n      .where("roomId", "==", roomId).where("status", "==", "POSTED"));
     if (txType !== "EXTEND") {
       const requestedEnd = now + durationMs;
       for (const doc of reservations.docs) {
