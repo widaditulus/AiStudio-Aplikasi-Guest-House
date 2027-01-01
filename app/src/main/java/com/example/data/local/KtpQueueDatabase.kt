@@ -38,7 +38,7 @@ interface KtpPhotoDao {
     @Query("SELECT COUNT(*) FROM ktp_photo_queue WHERE syncStatus != 'SYNCED'")
     fun observePendingCount(): Flow<Int>
 
-    @Query("SELECT * FROM ktp_photo_queue WHERE syncStatus IN ('PENDING', 'ERROR', 'STORAGE_NOT_CONFIGURED') ORDER BY createdAtMillis ASC")
+    @Query("SELECT * FROM ktp_photo_queue WHERE syncStatus IN ('PENDING', 'SYNCING', 'ERROR', 'STORAGE_NOT_CONFIGURED') ORDER BY createdAtMillis ASC")
     suspend fun getPendingUploads(): List<KtpPhotoEntity>
 
     @Query("SELECT * FROM ktp_photo_queue WHERE id = :id LIMIT 1")
