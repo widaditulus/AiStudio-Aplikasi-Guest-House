@@ -70,5 +70,35 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Assert Callable P0 remains disabled
         run: grep -F 'buildConfigField("boolean", "CALLABLE_P0_ENABLED", "false")' app/build.gradle.kts
+      - name: Materialize Firebase configuration (secret required)
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${GOOGLE_SERVICES_JSON_BASE64}" ]]; then
+            printf '%s' "${GOOGLE_SERVICES_JSON_BASE64}" | base64 --decode > app/google-services.json
+          elif [[ -n "${GOOGLE_SERVICES_JSON}" ]]; then
+            printf '%s' "${GOOGLE_SERVICES_JSON}" > app/google-services.json
+          else
+            echo "::error::Set repository Actions secret GOOGLE_SERVICES_JSON_BASE64 or GOOGLE_SERVICES_JSON. Android build is fail-closed; no placeholder config is generated."
+            exit 1
+          fi
+          python3 -c 'import json; json.load(open("app/google-services.json", encoding="utf-8"))'
+          chmod 600 app/google-services.json
+      - name: Materialize Android debug keystore (secret required)
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${ANDROID_DEBUG_KEYSTORE_BASE64}" ]]; then
+            echo "::error::Set repository Actions secret ANDROID_DEBUG_KEYSTORE_BASE64. No debug keystore will be generated or committed."
+            exit 1
+          fi
+          printf '%s' "${ANDROID_DEBUG_KEYSTORE_BASE64}" | base64 --decode > debug.keystore
+          chmod 600 debug.keystore
+          keytool -list -keystore debug.keystore -storepass android >/dev/null
       - name: Assemble debug APK
         run: ./gradlew --no-daemon assembleDebug
