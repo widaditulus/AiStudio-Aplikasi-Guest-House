@@ -122,7 +122,7 @@ export const verifyPin = onCall({ region: REGION, enforceAppCheck: true }, async
     } else {
       legacyPin = role === "OWNER" ? String(ws.ownerPin ?? "") : "";
       if (role !== "OWNER") {
-        const staffSnap = await tx.get(wsRef.collection("staff").doc(actorKey));
+        const staffSnap = await tx.get(wsRef.collection("staff").doc(staffId ?? actorKey));
         legacyPin = String(staffSnap.data()?.pinCode ?? "");
       }
       valid = legacyPin.length > 0 && legacyPin === pin;
