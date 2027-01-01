@@ -61,11 +61,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.data.local.KtpQueueDatabase
+import com.example.data.di.LivingOpsAppContainer
 import com.example.data.model.ActiveRoleSession
 import com.example.data.model.PropertyCatalog
-import com.example.data.remote.FirestoreProvider
-import com.example.data.repository.LivingOpsRepository
 import com.example.data.sync.NetworkSyncMonitor
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutFromGoogle
@@ -136,9 +134,11 @@ private fun AuthenticatedLivingOpsApp(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    val syncMonitor = remember(context) {
-        val dao = KtpQueueDatabase.getInstance(context).ktpPhotoDao()
-        NetworkSyncMonitor(context.applicationContext, dao)
+    val appContainer = remember(context) {
+        LivingOpsAppContainer(context.applicationContext)
+    }
+    val syncMonitor = remember(appContainer) {
+        appContainer.createNetworkSyncMonitor()
     }
     DisposableEffect(syncMonitor) {
         onDispose { syncMonitor.unregister() }
@@ -148,11 +148,9 @@ private fun AuthenticatedLivingOpsApp(
         key = currentUserId,
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY])
-                val db = FirestoreProvider.getInstance(app)
-                val dao = KtpQueueDatabase.getInstance(app).ktpPhotoDao()
-                val repo = LivingOpsRepository(db, dao, syncMonitor)
-                LivingOpsViewModel(repo, syncMonitor, currentUserId)
+                checkNotNull(this[APPLICATION_KEY])
+                val repository = appContainer.createRepository(syncMonitor)
+                LivingOpsViewModel(repository, syncMonitor, currentUserId)
             }
         }
     )
