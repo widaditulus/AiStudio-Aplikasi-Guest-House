@@ -35,10 +35,11 @@ object KtpImageCompressor {
         try {
             val resolver = context.contentResolver
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            val boundsDecoded = resolver.openInputStream(sourceUri)?.use { input ->
+            val boundsRead = resolver.openInputStream(sourceUri)?.use { input ->
                 BitmapFactory.decodeStream(input, null, boundsOpts)
-            }
-            if (boundsDecoded == null || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+                true
+            } ?: false
+            if (!boundsRead || boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
                 return@withContext Result.failure(
                     IllegalArgumentException("Format atau isi foto KTP tidak valid.")
                 )
