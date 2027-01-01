@@ -1,6 +1,6 @@
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
-import { getFirestore, Timestamp, FieldValue } from "firebase-admin/firestore";
+import { getFirestore, FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 
 const app = initializeApp();
@@ -41,11 +41,11 @@ function requireAuth(request: { auth?: { uid: string } | null }): string {
   return request.auth.uid;
 }
 function membershipData(data: Data | undefined, uid: string) {
-  if (!data || data.active === false || data.uid !== uid) {
+  if (!data || data.active !== true || data.uid !== uid) {
     throw new HttpsError("permission-denied", "Keanggotaan workspace tidak valid atau nonaktif.");
   }
   const role = str(data.role, "member.role", 20).toUpperCase();
-  const assignedPropertyId = typeof data.assignedPropertyId === "string" ? data.assignedPropertyId : null;
+  const assignedPropertyId = typeof data.assignedPropertyId === "string" ? data.assignedPropertyId : null;\n  if (!assignedPropertyId || !["pulosari", "studio", "ijen"].includes(assignedPropertyId)) {\n    throw new HttpsError("permission-denied", "assignedPropertyId member belum valid.");\n  }
   return { role, assignedPropertyId, staffId: typeof data.staffId === "string" ? data.staffId : null };
 }
 async function requireMember(workspaceId: string, uid: string, propertyId?: string) {
@@ -65,7 +65,7 @@ async function requireMember(workspaceId: string, uid: string, propertyId?: stri
   }
   return { wsRef, ws, ...member };
 }
-function auditRef(wsRef: FirebaseFirestore.DocumentReference, id: string) {
+function auditRef(wsRef: DocumentReference, id: string) {
   return wsRef.collection("audit_logs").doc(id);
 }
 function makeAudit(uid: string, role: string, action: string, target: string, details: Data) {
@@ -107,7 +107,7 @@ export const verifyPin = onCall({ region: REGION, enforceAppCheck: true }, async
   }
   const credentialRef = wsRef.collection("pinCredentials").doc(actorKey);
   const rateRef = wsRef.collection("pinRateLimits").doc(uid);
-  const audit = auditRef(wsRef, `pin_${uid}_${Date.now()}`);
+  const audit = auditRef(wsRef, `pin_${uid}_${Date.now()}_${randomBytes(4).toString("hex")}`);
   const result = await db.runTransaction(async (tx) => {
     const [credentialSnap, rateSnap] = await Promise.all([tx.get(credentialRef), tx.get(rateRef)]);
     const now = Date.now();
