@@ -1,7 +1,11 @@
 package com.example.data.repository
 
+import com.example.BuildConfig
+
 import com.example.data.local.KtpPhotoDao
 import com.example.data.local.KtpPhotoEntity
+import com.example.data.local.TransactionOutboxDao
+import com.example.data.local.TransactionOutboxEntity
 import com.example.data.model.AuditLogEntry
 import com.example.data.model.BookingChannel
 import com.example.data.model.PackageType
@@ -31,6 +35,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
+import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -48,7 +53,8 @@ class LivingOpsRepository(
     private val db: FirebaseFirestore,
     private val ktpPhotoDao: KtpPhotoDao,
     private val networkSyncMonitor: NetworkSyncMonitor,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val transactionOutboxDao: TransactionOutboxDao? = null
 ) {
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("Pengguna harus masuk dengan Google terlebih dahulu.")
@@ -189,9 +195,11 @@ class LivingOpsRepository(
         )
     }
 
-    fun observeKtpQueue(): Flow<List<KtpPhotoEntity>> = ktpPhotoDao.observeAll()
+    fun observeKtpQueue(ownerUid: String): Flow<List<KtpPhotoEntity>> =
+        ktpPhotoDao.observeAll(ownerUid)
 
-    fun observePendingKtpCount(): Flow<Int> = ktpPhotoDao.observePendingCount()
+    fun observePendingKtpCount(ownerUid: String): Flow<Int> =
+        ktpPhotoDao.observePendingCount(ownerUid)
 
     private suspend fun handleStreamError(
         error: Throwable,
@@ -515,6 +523,7 @@ class LivingOpsRepository(
                 ktpPhotoDao.upsert(
                     KtpPhotoEntity(
                         id = ktpPhotoId,
+                        ownerUid = uid,
                         workspaceId = workspace.id,
                         propertyId = room.propertyId,
                         roomId = room.id,
@@ -809,6 +818,147 @@ class LivingOpsRepository(
         }
     }
 
+    private val callableFunctions: FirebaseFunctions by lazy {
+        FirebaseFunctions.getInstance("asia-southeast1")
+    }
+
+    private val transactionOutboxCrypto: TransactionOutboxCrypto by lazy {
+        TransactionOutboxCrypto()
+    }
+
+    private suspend fun persistCallableIntent(
+        operation: String, workspaceId: String, key: String, payload: Map<String, Any?>
+    ): Map<String, Any?> {
+        val uid = requireUserId()
+        val dao = transactionOutboxDao
+            ?: throw IllegalStateException("Transaction outbox Room belum di-inject; callable ditolak fail-closed.")
+        val encrypted = transactionOutboxCrypto.encrypt(uid, workspaceId, operation, key, payload)
+        dao.insertIfAbsent(TransactionOutboxEntity(
+            ownerUid = uid, workspaceId = workspaceId, operation = operation, idempotencyKey = key,
+            snapshotCiphertext = encrypted.ciphertext, nonce = encrypted.nonce,
+            payloadHash = encrypted.payloadHash, state = "PENDING",
+            createdAtMillis = System.currentTimeMillis()
+        ))
+        val saved = dao.get(uid, workspaceId, operation, key)
+            ?: throw IllegalStateException("Intent transaksi gagal dipersistenkan.")
+        require(saved.payloadHash == encrypted.payloadHash) {
+            "Idempotency key sudah terikat ke payload berbeda; transaksi diblokir."
+        }
+        // The persisted authenticated snapshot, not the caller's mutable map, is sent to Callable.
+        transactionOutboxCrypto.decrypt(uid, workspaceId, operation, key,
+            saved.snapshotCiphertext, saved.nonce, saved.payloadHash)
+    }
+
+    private suspend fun quarantineOutboxRow(
+        dao: TransactionOutboxDao, uid: String, row: TransactionOutboxEntity, error: Throwable
+    ) {
+        dao.quarantine(uid, row.workspaceId, row.operation, row.idempotencyKey,
+            (error.message ?: error.javaClass.simpleName).take(240))
+    }
+
+    private suspend fun markCallableIntentSucceeded(operation: String, workspaceId: String, key: String) {
+        val uid = requireUserId()
+        transactionOutboxDao?.markSucceeded(
+            uid, workspaceId, operation, key, System.currentTimeMillis()
+        )
+    }
+
+    suspend fun recoverPendingCallableIntents(): List<Pair<String, Map<String, Any?>>> {
+        val uid = requireUserId()
+        val dao = transactionOutboxDao
+            ?: throw IllegalStateException("Transaction outbox Room belum di-inject.")
+        val recovered = mutableListOf<Pair<String, Map<String, Any?>>>()
+        for (row in dao.getPending(uid)) {
+            try {
+                require(row.ownerUid == uid && !row.quarantined) { "Outbox owner mismatch." }
+                val payload = transactionOutboxCrypto.decrypt(uid, row.workspaceId, row.operation,
+                    row.idempotencyKey, row.snapshotCiphertext, row.nonce, row.payloadHash)
+                recovered += row.operation to payload
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (row.ownerUid == uid) quarantineOutboxRow(dao, uid, row, error)
+            }
+        }
+        return recovered
+    }
+
+    suspend fun retryPendingCallableIntents(): List<Result<Map<String, Any?>>> {
+        if (!BuildConfig.CALLABLE_P0_ENABLED) {
+            throw IllegalStateException("Callable P0 belum diaktifkan pada build ini.")
+        }
+        val uid = requireUserId()
+        val dao = transactionOutboxDao ?: throw IllegalStateException("Outbox DAO tidak tersedia.")
+        val results = mutableListOf<Result<Map<String, Any?>>>()
+        for (row in dao.getPending(uid)) {
+            try {
+                require(row.ownerUid == uid && !row.quarantined) { "Outbox owner mismatch." }
+                val payload = transactionOutboxCrypto.decrypt(uid, row.workspaceId, row.operation,
+                    row.idempotencyKey, row.snapshotCiphertext, row.nonce, row.payloadHash)
+                require(payload["idempotencyKey"] == row.idempotencyKey) {
+                    "Idempotency key snapshot mismatch."
+                }
+                val callable = when (row.operation) {
+                    "voidTransaction" -> "voidTransaction"
+                    "recordRoomTransaction" -> "recordRoomTransaction"
+                    else -> throw IllegalArgumentException("Operasi outbox tidak diizinkan: ${row.operation}")
+                }
+                val result = invokeCallable(callable, payload)
+                if (result.isSuccess) dao.markSucceeded(uid, row.workspaceId, row.operation,
+                    row.idempotencyKey, System.currentTimeMillis())
+                else dao.markError(uid, row.workspaceId, row.operation, row.idempotencyKey)
+                results += result
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                quarantineOutboxRow(dao, uid, row, error)
+                results += Result.failure(error)
+            }
+        }
+        return results
+    }
+
+    private suspend fun invokeCallable(name: String, payload: Map<String, Any?>): Result<Map<String, Any?>> {
+        return try {
+            if (!BuildConfig.CALLABLE_P0_ENABLED) {
+                throw IllegalStateException("Callable P0 belum diaktifkan pada build ini.")
+            }
+            val response = callableFunctions.getHttpsCallable(name).call(payload).await()
+            val raw = response.data as? Map<*, *> ?: emptyMap<Any, Any>()
+            Result.success(raw.entries.mapNotNull { (key, value) ->
+                (key as? String)?.let { it to value }
+            }.toMap())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyPinCallable(workspaceId: String, actorKey: String, pin: String): Result<Map<String, Any?>> =
+        invokeCallable("verifyPin", mapOf("workspaceId" to workspaceId, "actorKey" to actorKey, "pin" to pin))
+
+    suspend fun voidTransactionCallable(
+        workspaceId: String, transactionId: String, reason: String, idempotencyKey: String
+    ): Result<Map<String, Any?>> {
+        val payload = mapOf("workspaceId" to workspaceId, "transactionId" to transactionId,
+            "reason" to reason, "idempotencyKey" to idempotencyKey)
+        val durablePayload = persistCallableIntent("voidTransaction", workspaceId, idempotencyKey, payload)
+        val result = invokeCallable("voidTransaction", durablePayload)
+        if (result.isSuccess) markCallableIntentSucceeded("voidTransaction", workspaceId, idempotencyKey)
+        return result
+    }
+
+    suspend fun recordRoomTransactionCallable(payload: Map<String, Any?>): Result<Map<String, Any?>> {
+        val workspaceId = payload["workspaceId"] as? String
+            ?: throw IllegalArgumentException("workspaceId wajib tersedia.")
+        val key = payload["idempotencyKey"] as? String
+            ?: throw IllegalArgumentException("idempotencyKey wajib tersedia.")
+        val durablePayload = persistCallableIntent("recordRoomTransaction", workspaceId, key, payload)
+        val result = invokeCallable("recordRoomTransaction", durablePayload)
+        if (result.isSuccess) markCallableIntentSucceeded("recordRoomTransaction", workspaceId, key)
+        return result
+    }
     suspend fun voidTransaction(
         workspace: Workspace,
         transaction: RoomTransaction,
@@ -822,6 +972,15 @@ class LivingOpsRepository(
         return try {
             val uid = requireUserId()
             require(reason.isNotBlank()) { "Alasan pembatalan (Void) wajib diisi." }
+            if (BuildConfig.CALLABLE_P0_ENABLED) {
+                voidTransactionCallable(
+                    workspaceId = workspace.id,
+                    transactionId = transaction.id,
+                    reason = reason.trim().take(200),
+                    idempotencyKey = "void_${transaction.id}"
+                ).getOrThrow()
+                return Result.success(Unit)
+            }
             val now = System.currentTimeMillis()
             val wsRef = db.collection("workspaces").document(workspace.id)
             val batch = db.batch()

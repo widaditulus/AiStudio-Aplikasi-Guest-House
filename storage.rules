@@ -1,0 +1,43 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isUploader(uploaderUid) {
+      return request.auth != null && request.auth.uid == uploaderUid;
+    }
+
+    function isValidPropertyId(propertyId) {
+      return propertyId in ['pulosari', 'studio', 'ijen'];
+    }
+
+    function isValidPhotoFileName(fileName) {
+      return fileName.matches('^[A-Za-z0-9_-]{1,128}[.]jpg$');
+    }
+
+    // KTP files are isolated under the authenticated uploader's UID.
+    // Storage Rules cannot consult this app's named Firestore database, so
+    // role/branch sharing must be mediated by trusted backend access instead.
+    match /ktp_photos/{uploaderUid}/{workspaceId}/{propertyId}/{fileName} {
+      allow read: if isUploader(uploaderUid) &&
+                     workspaceId.matches('^[A-Za-z0-9_-]{1,128}$') &&
+                     isValidPropertyId(propertyId) &&
+                     isValidPhotoFileName(fileName);
+
+      allow create, update: if isUploader(uploaderUid) &&
+                               workspaceId.matches('^[A-Za-z0-9_-]{1,128}$') &&
+                               isValidPropertyId(propertyId) &&
+                               isValidPhotoFileName(fileName) &&
+                               request.resource.size > 0 &&
+                               request.resource.size <= 148 * 1024 &&
+                               request.resource.contentType == 'image/jpeg';
+
+      // Identity documents are retained/deleted through a separately
+      // authorized retention workflow, not arbitrary client-side deletes.
+      allow delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

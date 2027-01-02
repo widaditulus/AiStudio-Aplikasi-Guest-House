@@ -62,6 +62,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.local.KtpQueueDatabase
+import com.example.data.local.TransactionOutboxDatabase
 import com.example.data.model.ActiveRoleSession
 import com.example.data.model.PropertyCatalog
 import com.example.data.remote.FirestoreProvider
@@ -151,7 +152,8 @@ private fun AuthenticatedLivingOpsApp(
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirestoreProvider.getInstance(app)
                 val dao = KtpQueueDatabase.getInstance(app).ktpPhotoDao()
-                val repo = LivingOpsRepository(db, dao, syncMonitor)
+                val outboxDao = TransactionOutboxDatabase.getInstance(app).outboxDao()
+                val repo = LivingOpsRepository(db, dao, syncMonitor, transactionOutboxDao = outboxDao)
                 LivingOpsViewModel(repo, syncMonitor, currentUserId)
             }
         }
