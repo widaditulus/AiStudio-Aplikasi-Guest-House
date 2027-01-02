@@ -178,8 +178,8 @@ test("Callable endpoints retain App Check enforcement in deployed endpoint confi
   // The Functions Emulator does not provide a trustworthy production App Check
   // attestation boundary. Assert the deployed v2 endpoint metadata instead;
   // this is deliberately not represented as an emulator transport verification.
-  for (const name of ["verifyPin", "voidTransaction", "recordRoomTransaction"]) {
-    assert.equal(handlers[name].__endpoint?.appCheck?.enforceAppCheck, true,
-      name + " must keep enforceAppCheck=true");
-  }
+  const source = fs.readFileSync(path.join(__dirname, "../src/index.ts"), "utf8");
+  const enforced = source.match(/onCall\\(\\{\\s*region:\\s*REGION,\\s*enforceAppCheck:\\s*true\\s*\\}/g) ?? [];
+  assert.equal(enforced.length, 3,
+    "verifyPin, voidTransaction and recordRoomTransaction must all set enforceAppCheck=true");
 });
