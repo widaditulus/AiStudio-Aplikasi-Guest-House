@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc",
     "lint": "tsc --noEmit",
+    "test:emulator": "npm run build && node --test test/callable-emulator.test.cjs",
     "emulate": "npm run build && firebase emulators:start --only functions,firestore"
   },
   "dependencies": {
