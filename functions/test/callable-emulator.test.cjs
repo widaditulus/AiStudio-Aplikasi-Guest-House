@@ -6,6 +6,8 @@ process.env.FIRESTORE_EMULATOR_HOST ||= "127.0.0.1:8085";
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { getApp } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 const handlers = require("../lib/index.js");
@@ -65,9 +67,13 @@ test("named DB is reachable and concurrent check-in admits at most one writer", 
   assert.ok(["Guest A", "Guest B"].includes(room.currentGuestName));
 });
 
-test("scheduled overlapping reservation blocks check-in; adjacent interval is not overlap", async () => {
+test("scheduled overlapping reservation blocks check-in; adjacent interval is not overlap", async (t) => {
+  // Freeze Date for the entire handler invocation: the reservation boundary and the
+  // handler's requestedEnd calculation must use the exact same instant.
+  const now = 1_800_000_000_000;
+  t.mock.timers.enable({ apis: ["Date"], now });
+  try {
   const ws = await resetWorkspace();
-  const now = Date.now();
   await ws.collection("reservations").doc("overlap").set({
     roomId, status: "TERJADWAL", checkInDateMillis: now - 60_000,
     checkOutDateMillis: now + 86_400_000
@@ -85,6 +91,9 @@ test("scheduled overlapping reservation blocks check-in; adjacent interval is no
   });
   const result = await invoke(handlers.recordRoomTransaction, payload("adjacent-key-001"));
   assert.equal(result.status, "POSTED");
+  } finally {
+    t.mock.timers.reset();
+  }
 });
 
 test("idempotent replay returns stored result; same key with changed payload is rejected", async () => {
@@ -150,4 +159,27 @@ test("financial parity: discount, DP, deposit, PB1 and QRIS MDR use ties-to-even
     .collection("transactions").doc(ijen.transactionId).get()).data();
   assert.equal(ijenTx.pb1TaxAmount, 0);
   assert.equal(ijenTx.qrisMdrAmount, 0);
+});
+
+
+test("HTTPS Callable rejects requests without Firebase Auth", async () => {
+  const url = "http://127.0.0.1:5001/demo-aistudio-guest-house/asia-southeast1/recordRoomTransaction";
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ data: payload("http-no-auth-001") })
+  });
+  const body = await response.json();
+  assert.equal(response.status, 401, JSON.stringify(body));
+  assert.equal(body.error?.status, "UNAUTHENTICATED", JSON.stringify(body));
+});
+
+test("Callable endpoints retain App Check enforcement in deployed endpoint configuration", () => {
+  // The Functions Emulator does not provide a trustworthy production App Check
+  // attestation boundary. Assert the deployed v2 endpoint metadata instead;
+  // this is deliberately not represented as an emulator transport verification.
+  for (const name of ["verifyPin", "voidTransaction", "recordRoomTransaction"]) {
+    assert.equal(handlers[name].__endpoint?.appCheck?.enforceAppCheck, true,
+      name + " must keep enforceAppCheck=true");
+  }
 });
