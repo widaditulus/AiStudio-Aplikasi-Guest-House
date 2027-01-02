@@ -1,6 +1,6 @@
-// Integration tests for the real v2 callable handlers against the named Firestore Emulator DB.
-// These invoke the exported onCall handler .run() directly: Auth/App Check gateway enforcement
-// is intentionally outside this suite and must be verified separately before rollout.
+// Integration tests for v2 Callable handlers against the named Firestore Emulator DB.
+// Coverage includes direct .run() business-path tests, an HTTPS Auth rejection check, and
+// a source guard for enforceAppCheck. Production App Check attestation still needs staging proof.
 process.env.GCLOUD_PROJECT ||= "demo-aistudio-guest-house";
 process.env.FIRESTORE_EMULATOR_HOST ||= "127.0.0.1:8085";
 
